@@ -160,7 +160,10 @@ impl SpeechModels {
                         self.picked.remove(&m.id);
                     }
                 }
+                // Leave the right-hand controls their own room; the text wraps in what remains.
+                let text_w = (ui.available_width() - 190.0).max(220.0);
                 ui.vertical(|ui| {
+                    ui.set_max_width(text_w);
                     ui.label(
                         RichText::new(format!(
                             "{}  ·  {}",

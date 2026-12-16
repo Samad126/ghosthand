@@ -122,12 +122,18 @@ fn client() -> Result<reqwest::Client> {
 /// point it at a local server); `None` uses GitHub.
 pub async fn check_at(base: Option<&str>, product: Product) -> Result<Option<Available>> {
     let base = base.unwrap_or("https://api.github.com");
-    let rel: ApiRelease = client()?
+    let resp = client()?
         .get(format!("{base}/repos/{REPO}/releases/latest"))
         .header("accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| Error::platform(format!("cannot reach GitHub: {e}")))?
+        .map_err(|e| Error::platform(format!("cannot reach GitHub: {e}")))?;
+    // GitHub answers 404 for "no published release yet" (drafts and pre-releases do not count),
+    // which just means there is nothing newer.
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let rel: ApiRelease = resp
         .error_for_status()
         .map_err(|e| Error::platform(format!("GitHub answered: {e}")))?
         .json()
@@ -489,6 +495,20 @@ mod tests {
         if release(&server, "v0.0.1", b"x", &hash).await.is_none() {
             return;
         }
+        assert!(check_at(Some(&server.uri()), Product::Cli)
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn no_published_release_is_not_an_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases/latest")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
         assert!(check_at(Some(&server.uri()), Product::Cli)
             .await
             .unwrap()
