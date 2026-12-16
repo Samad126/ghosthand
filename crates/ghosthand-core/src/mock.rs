@@ -17,6 +17,9 @@ pub enum Call {
     Focus(u64),
     OpenUrl(String),
     Launch(String),
+    /// Handle of the control pressed through accessibility.
+    Press(String),
+    SetText(String, String),
 }
 
 pub struct MockPlatform {
@@ -35,6 +38,7 @@ struct State {
     generator: Option<FrameGen>,
     captures: usize,
     launch_fails: bool,
+    a11y: Option<Vec<crate::a11y::A11yNode>>,
 }
 
 type FrameGen = Box<dyn Fn(usize) -> Frame + Send>;
@@ -53,6 +57,7 @@ impl MockPlatform {
                 generator: None,
                 captures: 0,
                 launch_fails: false,
+                a11y: None,
             }),
         }
     }
@@ -85,6 +90,12 @@ impl MockPlatform {
         self.state.lock().unwrap().generator = Some(Box::new(f));
     }
 
+    /// Give the mock a tree of accessible controls (turns accessibility on). Replacing the tree
+    /// after a snapshot simulates the UI changing under the agent.
+    pub fn set_a11y(&self, nodes: Vec<crate::a11y::A11yNode>) {
+        self.state.lock().unwrap().a11y = Some(nodes);
+    }
+
     /// Make `launch_app` fail, as for an application that is not installed.
     pub fn set_launch_fails(&self, fails: bool) {
         self.state.lock().unwrap().launch_fails = fails;
@@ -97,6 +108,23 @@ impl MockPlatform {
 
     pub fn calls(&self) -> Vec<Call> {
         self.state.lock().unwrap().calls.clone()
+    }
+
+    /// The re-check a real backend does right before acting.
+    fn check_still_there(&self, node: &crate::a11y::A11yNode) -> Result<()> {
+        let st = self.state.lock().unwrap();
+        let same = st.a11y.as_ref().is_some_and(|t| {
+            t.iter()
+                .any(|n| n.handle == node.handle && n.name == node.name && n.role == node.role)
+        });
+        if same {
+            Ok(())
+        } else {
+            Err(Error::platform(format!(
+                "the control {} changed or disappeared; look at the new list",
+                node.label()
+            )))
+        }
     }
 
     fn rec(&self, c: Call) {
@@ -199,6 +227,27 @@ impl Platform for MockPlatform {
         self.rec(Call::OpenUrl(url.to_string()));
         Ok(())
     }
+    fn a11y_available(&self) -> bool {
+        self.state.lock().unwrap().a11y.is_some()
+    }
+    fn a11y_snapshot(&self, limit: usize) -> Result<Vec<crate::a11y::A11yNode>> {
+        let st = self.state.lock().unwrap();
+        let tree = st
+            .a11y
+            .as_ref()
+            .ok_or_else(|| Error::Unsupported("no a11y".into()))?;
+        Ok(tree.iter().take(limit).cloned().collect())
+    }
+    fn a11y_press(&self, node: &crate::a11y::A11yNode) -> Result<()> {
+        self.check_still_there(node)?;
+        self.rec(Call::Press(node.handle.clone()));
+        Ok(())
+    }
+    fn a11y_set_text(&self, node: &crate::a11y::A11yNode, text: &str) -> Result<()> {
+        self.check_still_there(node)?;
+        self.rec(Call::SetText(node.handle.clone(), text.to_string()));
+        Ok(())
+    }
     fn launch_app(&self, name: &str) -> Result<()> {
         if self.state.lock().unwrap().launch_fails {
             return Err(Error::platform(format!("no application named '{name}'")));
@@ -211,7 +260,7 @@ impl Platform for MockPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::Action;
+    use crate::action::{Action, MouseButton};
     use crate::config::{SafetyConfig, SpeedProfile};
     use crate::executor::Executor;
     use crate::overlay::{NullOverlay, OverlayItem};
@@ -222,6 +271,171 @@ mod tests {
 
     fn exec(mock: Arc<MockPlatform>, cfg: SafetyConfig, speed: SpeedProfile) -> Executor {
         Executor::new(mock, Arc::new(NullOverlay), SafetyPolicy::new(cfg)).with_speed(speed, 0.0)
+    }
+
+    fn ctl(handle: &str, role: &str, name: &str, r: Rect) -> crate::a11y::A11yNode {
+        crate::a11y::A11yNode {
+            handle: handle.into(),
+            role: role.into(),
+            name: name.into(),
+            rect: r,
+            editable: role == "entry",
+            sensitive: role == "password text",
+        }
+    }
+
+    fn form() -> Arc<MockPlatform> {
+        let m = Arc::new(MockPlatform::new(400, 300));
+        m.set_a11y(vec![
+            ctl("ok", "button", "OK", Rect::new(10, 10, 60, 20)),
+            ctl("send", "button", "Send", Rect::new(100, 10, 60, 20)),
+            ctl("to", "entry", "To", Rect::new(10, 50, 200, 20)),
+            ctl(
+                "pw",
+                "password text",
+                "Password",
+                Rect::new(10, 90, 200, 20),
+            ),
+        ]);
+        m
+    }
+
+    #[test]
+    fn controls_are_listed_without_secrets_and_pressed_by_number() {
+        let m = form();
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let list = e.a11y_refresh(50).unwrap();
+        assert_eq!(
+            list.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(),
+            ["OK", "Send", "To"],
+            "the password field must never be listed"
+        );
+        let out = e.execute(&Action::PressControl { n: 1 }).unwrap();
+        assert!(out.message.unwrap().contains("OK"));
+        assert!(m.calls().contains(&Call::Press("ok".into())));
+        // Numbers outside the list (including the hidden password field's would-be #4) are refused.
+        for n in [0, 4, 99] {
+            assert!(e.execute(&Action::PressControl { n }).is_err(), "#{n}");
+        }
+        assert!(!m.calls().contains(&Call::Press("pw".into())));
+    }
+
+    #[test]
+    fn send_and_friends_always_ask_even_when_the_model_did_not() {
+        use crate::executor::AutoConfirm;
+        let m = form();
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        e.a11y_refresh(50).unwrap();
+        // By number...
+        let err = e.execute(&Action::PressControl { n: 2 }).unwrap_err();
+        assert!(err.to_string().contains("not confirmed"), "{err}");
+        // ...and by a pixel click that lands on the same control.
+        let err = e
+            .execute(&Action::Click {
+                x: 120,
+                y: 20,
+                button: MouseButton::Left,
+                count: 1,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("Send"), "{err}");
+        assert!(m
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, Call::Press(_) | Call::Button(..))));
+        // A click elsewhere is untouched.
+        e.execute(&Action::Click {
+            x: 30,
+            y: 20,
+            button: MouseButton::Left,
+            count: 1,
+        })
+        .unwrap();
+        // With confirmation granted it goes through.
+        let e = Executor::new(
+            m.clone(),
+            Arc::new(NullOverlay),
+            SafetyPolicy::new(SafetyConfig::default()),
+        )
+        .with_confirmer(Arc::new(AutoConfirm));
+        e.a11y_refresh(50).unwrap();
+        e.execute(&Action::PressControl { n: 2 }).unwrap();
+        assert!(m.calls().contains(&Call::Press("send".into())));
+    }
+
+    #[test]
+    fn a_control_that_changed_is_not_pressed() {
+        let m = form();
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        e.a11y_refresh(50).unwrap();
+        // The UI changes between the list and the press: #1 is now something else.
+        m.set_a11y(vec![ctl(
+            "ok",
+            "button",
+            "Reset everything",
+            Rect::new(10, 10, 60, 20),
+        )]);
+        let err = e.execute(&Action::PressControl { n: 1 }).unwrap_err();
+        assert!(err.to_string().contains("changed or disappeared"), "{err}");
+        assert!(m.calls().iter().all(|c| !matches!(c, Call::Press(_))));
+    }
+
+    #[test]
+    fn set_text_needs_an_editable_control() {
+        let m = form();
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        e.a11y_refresh(50).unwrap();
+        assert!(e
+            .execute(&Action::SetText {
+                n: 1,
+                text: "x".into()
+            })
+            .is_err());
+        e.execute(&Action::SetText {
+            n: 3,
+            text: "ann@example.com".into(),
+        })
+        .unwrap();
+        assert!(m
+            .calls()
+            .contains(&Call::SetText("to".into(), "ann@example.com".into())));
+    }
+
+    #[test]
+    fn nothing_is_read_for_blocked_windows_and_hidden_areas_are_left_out() {
+        let m = form();
+        let cfg = SafetyConfig {
+            blackout_regions: vec![Rect::new(90, 0, 100, 40)], // covers "Send"
+            blocked_window_titles: vec!["KeePass".into()],
+            ..Default::default()
+        };
+        let e = exec(m.clone(), cfg, SpeedProfile::Fastest);
+        let names: Vec<_> = e
+            .a11y_refresh(50)
+            .unwrap()
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+        assert_eq!(names, ["OK", "To"]);
+        m.set_windows(vec![crate::platform::WindowInfo {
+            id: 1,
+            title: "KeePass vault".into(),
+            class: "x".into(),
+            rect: Rect::new(0, 0, 400, 300),
+            active: true,
+        }]);
+        assert!(e.a11y_refresh(50).unwrap().is_empty());
+        assert!(
+            e.execute(&Action::PressControl { n: 1 }).is_err(),
+            "the old list is gone too"
+        );
+    }
+
+    #[test]
+    fn platforms_without_accessibility_just_have_no_controls() {
+        let m = Arc::new(MockPlatform::new(10, 10));
+        let e = exec(m, SafetyConfig::default(), SpeedProfile::Fastest);
+        assert!(e.a11y_refresh(10).unwrap().is_empty());
     }
 
     #[test]

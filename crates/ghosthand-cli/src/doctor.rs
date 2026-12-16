@@ -100,6 +100,19 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 ),
                 Err(e) => r.add(Level::Warn, "monitors", e.to_string()),
             }
+            if cfg!(feature = "atspi") {
+                if p.a11y_available() {
+                    r.add(Level::Ok, "accessibility controls", "AT-SPI bus reachable: the model gets a numbered list of the focused app's controls (`ghosthand controls` shows it)");
+                } else {
+                    r.add(Level::Warn, "accessibility controls", "AT-SPI bus not reachable (is at-spi2-core running? GTK/Qt apps expose controls by default; Chromium and Firefox may need accessibility switched on); screenshots still work");
+                }
+            } else {
+                r.add(
+                    Level::Warn,
+                    "accessibility controls",
+                    "this build has no AT-SPI support (built without the `atspi` feature)",
+                );
+            }
             let apps =
                 ghosthand_platform::apps::count_entries(&ghosthand_platform::apps::data_dirs());
             r.add(

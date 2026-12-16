@@ -104,6 +104,10 @@ pub struct X11Platform {
     atoms: Atoms,
     keymap: Mutex<Keymap>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
+    /// Accessibility belongs to the user's own session: only used when connected to `$DISPLAY`,
+    /// never to a nested or remote display whose coordinates would not match the bus.
+    #[cfg(feature = "atspi")]
+    a11y: Option<crate::a11y::Atspi>,
 }
 
 impl X11Platform {
@@ -154,6 +158,8 @@ impl X11Platform {
             atoms,
             keymap: Mutex::new(keymap),
             clipboard: Mutex::new(None),
+            #[cfg(feature = "atspi")]
+            a11y: display.is_none().then(crate::a11y::Atspi::new),
             conn,
         })
     }
@@ -647,5 +653,37 @@ impl Platform for X11Platform {
 
     fn launch_app(&self, name: &str) -> Result<()> {
         crate::apps::launch(name)
+    }
+
+    #[cfg(feature = "atspi")]
+    fn a11y_available(&self) -> bool {
+        self.a11y.as_ref().is_some_and(|a| a.available())
+    }
+    #[cfg(feature = "atspi")]
+    fn a11y_snapshot(&self, limit: usize) -> Result<Vec<ghosthand_core::a11y::A11yNode>> {
+        match &self.a11y {
+            Some(a) => a.snapshot(limit),
+            None => Err(Error::Unsupported(
+                "accessibility is only used on the default display".into(),
+            )),
+        }
+    }
+    #[cfg(feature = "atspi")]
+    fn a11y_press(&self, node: &ghosthand_core::a11y::A11yNode) -> Result<()> {
+        match &self.a11y {
+            Some(a) => a.press(node),
+            None => Err(Error::Unsupported(
+                "accessibility is only used on the default display".into(),
+            )),
+        }
+    }
+    #[cfg(feature = "atspi")]
+    fn a11y_set_text(&self, node: &ghosthand_core::a11y::A11yNode, text: &str) -> Result<()> {
+        match &self.a11y {
+            Some(a) => a.set_text(node, text),
+            None => Err(Error::Unsupported(
+                "accessibility is only used on the default display".into(),
+            )),
+        }
     }
 }

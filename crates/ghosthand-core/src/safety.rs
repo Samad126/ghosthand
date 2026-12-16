@@ -1,5 +1,6 @@
 //! Safety policy: what Ghosthand refuses or asks about before touching the machine.
 
+use crate::a11y::{matching_phrase, A11yNode};
 use crate::action::Action;
 use crate::config::SafetyConfig;
 use crate::platform::WindowInfo;
@@ -123,6 +124,15 @@ impl SafetyPolicy {
         }
     }
 
+    /// Pressing or clicking this control: always asks if its name says it sends, deletes, pays,
+    /// submits, … (see `confirm_control_names`), whether or not the model flagged it.
+    pub fn check_control(&self, node: &A11yNode) -> Verdict {
+        match matching_phrase(&node.name, &self.cfg.confirm_control_names) {
+            Some(word) => Verdict::Confirm(format!("this presses the {} (“{word}”)", node.label())),
+            None => Verdict::Allow,
+        }
+    }
+
     /// Whether `win` is covered by `blocked_window_titles`.
     pub fn is_blocked_window(&self, win: &WindowInfo) -> bool {
         let t = win.title.to_ascii_lowercase();
@@ -186,6 +196,31 @@ mod tests {
             }),
             Verdict::Deny(_)
         ));
+    }
+
+    #[test]
+    fn named_controls_always_ask() {
+        use crate::geometry::Rect;
+        let p = policy();
+        let n = |name: &str| A11yNode {
+            handle: "h".into(),
+            role: "button".into(),
+            name: name.into(),
+            rect: Rect::new(0, 0, 10, 10),
+            editable: false,
+            sensitive: false,
+        };
+        assert!(matches!(p.check_control(&n("Send")), Verdict::Confirm(m) if m.contains("Send")));
+        assert!(matches!(
+            p.check_control(&n("Delete all")),
+            Verdict::Confirm(_)
+        ));
+        assert_eq!(p.check_control(&n("Save")), Verdict::Allow);
+        let off = SafetyPolicy::new(SafetyConfig {
+            confirm_control_names: vec![],
+            ..Default::default()
+        });
+        assert_eq!(off.check_control(&n("Send")), Verdict::Allow);
     }
 
     #[test]

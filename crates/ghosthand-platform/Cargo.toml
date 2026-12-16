@@ -5,8 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Read and press the focused application's controls through AT-SPI (pure Rust, over D-Bus).
+atspi = ["dep:atspi", "dep:tokio"]
+
 [dependencies]
 ghosthand-core.workspace = true
+atspi = { version = "0.30", optional = true, default-features = false, features = ["tokio", "proxies"] }
+tokio = { workspace = true, optional = true }
 arboard = { version = "3", default-features = false }
 tracing.workspace = true
 x11rb = { version = "0.14", features = ["xtest", "randr"] }

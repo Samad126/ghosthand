@@ -82,6 +82,15 @@ pub enum Action {
     OpenUrl {
         url: String,
     },
+    /// Press (activate) control number `n` of the latest controls list.
+    PressControl {
+        n: usize,
+    },
+    /// Replace the text of editable control number `n` of the latest controls list.
+    SetText {
+        n: usize,
+        text: String,
+    },
     /// Start an installed application by name (matched against desktop entries; never a shell).
     Launch {
         name: String,
@@ -119,6 +128,8 @@ impl Action {
             Action::ClipboardSet { .. } => "clipboard_set",
             Action::OpenUrl { .. } => "open_url",
             Action::Launch { .. } => "launch",
+            Action::PressControl { .. } => "press_control",
+            Action::SetText { .. } => "set_text",
             Action::Annotate { .. } => "annotate",
             Action::ClearOverlay => "clear_overlay",
             Action::Done { .. } => "done",
@@ -144,7 +155,10 @@ impl Action {
 
     /// Whether this action counts as a "click" for the clicks-per-minute cap.
     pub fn is_click(&self) -> bool {
-        matches!(self, Action::Click { .. } | Action::Drag { .. })
+        matches!(
+            self,
+            Action::Click { .. } | Action::Drag { .. } | Action::PressControl { .. }
+        )
     }
 }
 

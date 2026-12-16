@@ -1,5 +1,7 @@
 //! OS backends. [`default_platform`] picks the right one for the running system.
 
+#[cfg(all(unix, feature = "atspi"))]
+pub mod a11y;
 #[cfg(unix)]
 pub mod apps;
 pub mod keys;
