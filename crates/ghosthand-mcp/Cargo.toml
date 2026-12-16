@@ -1,0 +1,24 @@
+[package]
+name = "ghosthand-mcp"
+description = "Model Context Protocol server exposing Ghosthand's screen, input and agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghosthand-core.workspace = true
+ghosthand-agent = { path = "../ghosthand-agent" }
+axum = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ghosthand-models = { path = "../ghosthand-models" }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
