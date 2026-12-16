@@ -644,4 +644,8 @@ impl Platform for X11Platform {
             .map(|_| ())
             .map_err(|e| Error::platform(format!("xdg-open failed: {e}")))
     }
+
+    fn launch_app(&self, name: &str) -> Result<()> {
+        crate::apps::launch(name)
+    }
 }

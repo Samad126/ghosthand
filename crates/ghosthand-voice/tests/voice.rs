@@ -84,7 +84,7 @@ async fn run(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_utterance_becomes_a_task() {
     let (agent, provider) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
-    let stt = Arc::new(MockStt::always("open the calculator"));
+    let stt = Arc::new(MockStt::always("search for cheap flights"));
     let mut audio = silence(400);
     audio.extend(tone(900));
     audio.extend(silence(1200));
@@ -96,7 +96,7 @@ async fn an_utterance_becomes_a_task() {
     let s = s.expect("a session should have started");
     assert_eq!(s.wait().await.state, SessionState::Finished);
     assert!(ev.contains(&VoiceEvent::SpeechStart));
-    assert!(ev.contains(&VoiceEvent::Transcript("open the calculator".into())));
+    assert!(ev.contains(&VoiceEvent::Transcript("search for cheap flights".into())));
     assert!(ev
         .iter()
         .any(|e| matches!(e, VoiceEvent::SessionStarted { early: false, .. })));
@@ -104,7 +104,25 @@ async fn an_utterance_becomes_a_task() {
     assert!(first
         .content
         .iter()
-        .any(|b| matches!(b, ContentBlock::Text { text } if text == "open the calculator")));
+        .any(|b| matches!(b, ContentBlock::Text { text } if text == "search for cheap flights")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_instant_command_never_reaches_the_model() {
+    let (agent, provider) = agent(vec![]);
+    let stt = Arc::new(MockStt::always("scroll down"));
+    let mut audio = silence(400);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    let (s, ev) = run(
+        VoiceController::new(agent, stt, VoiceConfig::default()),
+        audio,
+    )
+    .await;
+    let s = s.expect("a session should have started");
+    assert_eq!(s.wait().await.state, SessionState::Finished);
+    assert!(ev.contains(&VoiceEvent::Transcript("scroll down".into())));
+    assert!(provider.requests().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -172,6 +172,8 @@ pub struct AgentConfig {
     pub keep_images: usize,
     /// Longest wait for the screen to stop changing after an action (0 = fixed pause only).
     pub settle_max_ms: u64,
+    /// Run simple requests ("scroll down", "next tab", "open firefox") without calling the model.
+    pub instant_commands: bool,
 }
 
 impl Default for AgentConfig {
@@ -191,6 +193,7 @@ impl Default for AgentConfig {
             grid_step: 100,
             keep_images: 2,
             settle_max_ms: 1500,
+            instant_commands: true,
         }
     }
 }
@@ -466,6 +469,7 @@ mod tests {
     fn loop_defaults() {
         let a = AgentConfig::default();
         assert!(a.grid);
+        assert!(a.instant_commands);
         assert_eq!(
             (a.grid_step, a.keep_images, a.settle_max_ms),
             (100, 2, 1500)

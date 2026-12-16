@@ -131,6 +131,26 @@ ghosthand screenshot --monitor 2 -o second.png
 * The layout is re-read every turn, so docking/undocking mid-task is handled; if the chosen monitor disappears, it falls back to the primary one.
 * API: `GET /v1/monitors`, and `GET /v1/screen?monitor=2` (a `region` is then relative to that monitor). Direct `POST /v1/actions` coordinates are always whole-desktop coordinates. Desktop app: **Settings → Monitor**.
 
+## Instant commands
+
+Simple requests skip the model entirely: they are matched by a small built-in grammar, run in about a millisecond, and go through exactly the same safety policy, click-rate cap and blocked-window rules as everything else. They work from `run`, `listen` (spoken), the API (`POST /v1/sessions`), MCP `run_task` and the desktop app.
+
+| Say or type | Runs |
+|---|---|
+| `scroll down` / `up` / `left` / `right`, `… a bit`, `… a lot`, `… 3` | wheel scroll at the pointer |
+| `scroll to the top` / `bottom`, `page down` | `Home` / `End` / `Page_Down` |
+| `next tab`, `previous tab`, `new tab`, `close tab` | `ctrl+Tab`, `ctrl+shift+Tab`, `ctrl+t`, `ctrl+w` |
+| `go back`, `go forward`, `reload`, `zoom in`, `zoom out` | `alt+Left`, `alt+Right`, `F5`, `ctrl+=`, `ctrl+minus` |
+| `copy`, `paste`, `cut`, `undo`, `redo`, `select all` | the usual chords |
+| `press ctrl+t`, `press control t`, `press enter` | that key chord |
+| `type hello`, `type "see you at 5, ok"` | types the text (unquoted text must be short and plain; anything task-like goes to the model) |
+| `click`, `double click`, `right click` | at the pointer |
+| `open example.com`, `open github.com/trending` | opens the page in the default browser (`http`/`https` only) |
+| `open firefox`, `open the calculator app` | starts an installed application from its `.desktop` entry (no shell) |
+| `again`, `a little more` | repeats the last instant scroll or key press, or half of a scroll, within 15 seconds |
+
+Anything else, including task-shaped requests such as "open the calculator and compute 17 * 23", goes to the model as before. If an instant command fails before doing anything (for example an app that is not installed), the model takes over; a safety refusal is final. Turn it off with `agent.instant_commands = false` or `--no-instant`. A partial transcript from `--early` is never run as an instant command. `ghosthand doctor` reports how many application entries were found for `open <app>`.
+
 ## How the model sees the screen
 
 After a batch of actions Ghosthand waits for the screen to **settle**: the speed profile's short pause, then tiny captures every ~60 ms until two in a row match (one in `fastest`), capped by `agent.settle_max_ms`. A menu or page is shown finished instead of half drawn, and a static screen costs only a couple of polls. Constantly animating screens (video) simply hit the cap. The screenshot carries a faint **coordinate grid** with labelled lines (`agent.grid`, `agent.grid_step`; off with `grid = false`), which makes first-try clicks more accurate; the grid is added only to the picture sent to the model, never to change detection or to frames shown in the UI. Only the newest `agent.keep_images` screenshots stay in the conversation, so requests stay small.
@@ -165,6 +185,7 @@ grid = true                   # faint labelled coordinate grid on screenshots (h
 grid_step = 100               # grid spacing, in screenshot pixels
 keep_images = 2               # newest screenshots kept in the conversation
 settle_max_ms = 1500          # wait at most this long for the screen to stop changing (0 = fixed pause)
+instant_commands = true       # "scroll down", "next tab", "open firefox" run without calling the model
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]

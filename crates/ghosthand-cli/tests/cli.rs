@@ -69,6 +69,56 @@ fn run_with_mock_everything() {
 }
 
 #[test]
+fn instant_commands_need_no_model_or_script() {
+    // `--provider mock` without a script would have nothing to say: the grammar answers alone.
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--speed",
+            "fastest",
+            "--mouse-speed",
+            "0",
+            "scroll down a bit",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("→ scroll"), "{stdout}");
+    assert!(stdout.contains("✓"), "{stdout}");
+}
+
+#[test]
+fn instant_commands_still_refuse_blocked_keys() {
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "press ctrl+alt+delete",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("blocked")
+            || String::from_utf8_lossy(&out.stdout).contains("blocked")
+    );
+}
+
+#[test]
 fn run_failure_and_stop_exit_codes() {
     let dir = tempfile::tempdir().unwrap();
     // Exhausted script => model error => exit 1.

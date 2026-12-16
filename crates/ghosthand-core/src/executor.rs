@@ -373,6 +373,10 @@ impl Executor {
                 self.platform.open_url(url)?;
                 Ok(ActionOutcome::ok())
             }
+            Action::Launch { name } => {
+                self.platform.launch_app(name)?;
+                Ok(ActionOutcome::ok())
+            }
             Action::Annotate { item } => {
                 let id = self.overlay.draw(item.clone())?;
                 Ok(ActionOutcome::ok().with_data(json!({"id": id})))

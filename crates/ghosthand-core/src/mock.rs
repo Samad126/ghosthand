@@ -16,6 +16,7 @@ pub enum Call {
     Type(String),
     Focus(u64),
     OpenUrl(String),
+    Launch(String),
 }
 
 pub struct MockPlatform {
@@ -33,6 +34,7 @@ struct State {
     /// When set, the n-th capture (from 0) returns `generator(n)` instead of `frame`.
     generator: Option<FrameGen>,
     captures: usize,
+    launch_fails: bool,
 }
 
 type FrameGen = Box<dyn Fn(usize) -> Frame + Send>;
@@ -50,6 +52,7 @@ impl MockPlatform {
                 frame: Frame::solid(width, height, [255, 255, 255, 255]),
                 generator: None,
                 captures: 0,
+                launch_fails: false,
             }),
         }
     }
@@ -80,6 +83,11 @@ impl MockPlatform {
     /// Make the screen change over time: the n-th capture (from 0) returns `f(n)`.
     pub fn set_frame_generator(&self, f: impl Fn(usize) -> Frame + Send + 'static) {
         self.state.lock().unwrap().generator = Some(Box::new(f));
+    }
+
+    /// Make `launch_app` fail, as for an application that is not installed.
+    pub fn set_launch_fails(&self, fails: bool) {
+        self.state.lock().unwrap().launch_fails = fails;
     }
 
     /// How many times the screen has been captured.
@@ -189,6 +197,13 @@ impl Platform for MockPlatform {
     }
     fn open_url(&self, url: &str) -> Result<()> {
         self.rec(Call::OpenUrl(url.to_string()));
+        Ok(())
+    }
+    fn launch_app(&self, name: &str) -> Result<()> {
+        if self.state.lock().unwrap().launch_fails {
+            return Err(Error::platform(format!("no application named '{name}'")));
+        }
+        self.rec(Call::Launch(name.to_string()));
         Ok(())
     }
 }

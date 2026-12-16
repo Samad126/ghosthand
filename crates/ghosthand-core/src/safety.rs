@@ -99,6 +99,18 @@ impl SafetyPolicy {
                     Verdict::Deny(format!("URL scheme not allowed: {url}"))
                 }
             }
+            Action::Launch { name } => {
+                let ok = !name.trim().is_empty()
+                    && name.chars().count() <= 64
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '+' | '-'));
+                if ok {
+                    Verdict::Allow
+                } else {
+                    Verdict::Deny(format!("not a plain application name: {name}"))
+                }
+            }
             Action::Type { text } => {
                 let lower = text.to_ascii_lowercase();
                 if self.cfg.confirm_risky && RISKY_SNIPPETS.iter().any(|s| lower.contains(s)) {
@@ -174,6 +186,27 @@ mod tests {
             }),
             Verdict::Deny(_)
         ));
+    }
+
+    #[test]
+    fn launch_names_must_be_plain() {
+        let p = policy();
+        let l = |n: &str| Action::Launch { name: n.into() };
+        assert_eq!(p.check(&l("firefox")), Verdict::Allow);
+        assert_eq!(p.check(&l("Visual Studio Code")), Verdict::Allow);
+        assert_eq!(p.check(&l("gnome-calculator")), Verdict::Allow);
+        for bad in [
+            "",
+            "  ",
+            "a; rm -rf ~",
+            "$(reboot)",
+            "x | sh",
+            "../../bin/sh",
+            "a`b`",
+            &"x".repeat(65),
+        ] {
+            assert!(matches!(p.check(&l(bad)), Verdict::Deny(_)), "{bad:?}");
+        }
     }
 
     #[test]

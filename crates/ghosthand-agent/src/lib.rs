@@ -20,6 +20,7 @@ use ghosthand_core::event::{Event, SessionState};
 use ghosthand_core::executor::{Confirmer, DenyUnconfirmed, Executor};
 use ghosthand_core::frame::{EncodedImage, Frame};
 use ghosthand_core::geometry::{Point, Rect};
+use ghosthand_core::grammar::{parse_instant, InstantMemory};
 use ghosthand_core::model::{
     ContentBlock, Message, ModelChunk, ModelProvider, ModelRequest, StopReason,
 };
@@ -45,6 +46,9 @@ pub struct StartOptions {
     pub speed: Option<SpeedProfile>,
     pub mouse_speed: Option<f32>,
     pub max_steps: Option<u32>,
+    /// Never treat the task as an instant command. Used for requests that may still be
+    /// incomplete, such as a partial transcript of someone who is still talking.
+    pub no_instant: bool,
 }
 
 #[derive(Clone)]
@@ -54,6 +58,8 @@ pub struct Agent {
     provider: Arc<dyn ModelProvider>,
     config: Config,
     confirmer: Arc<dyn Confirmer>,
+    /// What "again" can repeat; shared by every session this agent starts.
+    instant: Arc<std::sync::Mutex<InstantMemory>>,
 }
 
 impl Agent {
@@ -68,6 +74,7 @@ impl Agent {
             provider,
             config,
             confirmer: Arc::new(DenyUnconfirmed),
+            instant: Arc::new(std::sync::Mutex::new(InstantMemory::new())),
         }
     }
 
@@ -128,6 +135,8 @@ impl Agent {
             pending: vec![],
             paused: false,
             action_index: 0,
+            instant: self.instant.clone(),
+            allow_instant: !opts.no_instant,
             task,
         };
         tokio::spawn(runner.run());
@@ -173,6 +182,8 @@ struct Runner {
     pending: Vec<String>,
     paused: bool,
     action_index: u64,
+    instant: Arc<std::sync::Mutex<InstantMemory>>,
+    allow_instant: bool,
     task: String,
 }
 
@@ -584,7 +595,63 @@ impl Runner {
         }
     }
 
+    /// Handle the task without the model if it is an instant command ("scroll down", …).
+    /// `None` means "not an instant command (or it could not start): ask the model".
+    async fn try_instant(&mut self) -> Option<Result<Outcome>> {
+        if !self.allow_instant || !self.cfg.agent.instant_commands {
+            return None;
+        }
+        let pointer = self
+            .blocking(|ex| ex.platform().cursor_position())
+            .await
+            .ok()?;
+        let actions = {
+            let mut mem = self.instant.lock().unwrap();
+            parse_instant(&self.task, pointer, &mut mem, std::time::Instant::now())?
+        };
+        for (i, action) in actions.iter().enumerate() {
+            self.action_index += 1;
+            let index = self.action_index;
+            self.shared.emit(Event::ActionStarted {
+                index,
+                action: action.clone(),
+            });
+            self.status(describe(action));
+            let a = action.clone();
+            let res = self.blocking(move |ex| ex.execute(&a)).await;
+            match res {
+                Ok(outcome) => self.shared.emit(Event::ActionFinished {
+                    index,
+                    action: action.clone(),
+                    outcome,
+                }),
+                Err(Error::Stopped) => return Some(Ok(Outcome::Stopped("stopped".into()))),
+                Err(e) => {
+                    self.shared.emit(Event::ActionFinished {
+                        index,
+                        action: action.clone(),
+                        outcome: ActionOutcome::err(e.to_string()),
+                    });
+                    // A refusal is final. Anything else that failed before any effect (an app
+                    // that is not installed, say) is passed on to the model.
+                    return if i == 0 && !matches!(e, Error::Denied(_)) {
+                        None
+                    } else {
+                        Some(Err(e))
+                    };
+                }
+            }
+        }
+        if let Ok(p) = self.blocking(|ex| ex.platform().cursor_position()).await {
+            self.last_cursor = Some(p);
+        }
+        Some(Ok(Outcome::Finished("done".into())))
+    }
+
     async fn run_inner(&mut self) -> Result<Outcome> {
+        if let Some(r) = self.try_instant().await {
+            return r;
+        }
         self.update_view(true).await;
         let (img, _, real) = self.observe(None).await?;
         let mut note = self.monitor_note();
@@ -852,6 +919,7 @@ fn describe(a: &Action) -> String {
         Action::Wait { ms } => format!("Waiting {ms} ms"),
         Action::Screenshot { .. } => "Looking at the screen".into(),
         Action::OpenUrl { .. } => "Opening a link".into(),
+        Action::Launch { name } => format!("Opening {}", tail(name, 40)),
         other => other.name().replace('_', " "),
     }
 }

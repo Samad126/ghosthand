@@ -63,6 +63,9 @@ pub struct ModelOpts {
     /// Do not draw the on-screen overlay
     #[arg(long)]
     pub no_overlay: bool,
+    /// Always ask the model, even for simple requests like "scroll down" or "open firefox"
+    #[arg(long)]
+    pub no_instant: bool,
     /// Approve risky actions without asking
     #[arg(long, short = 'y')]
     pub yes: bool,
@@ -102,6 +105,9 @@ pub fn load_config(common: &CommonOpts, m: &ModelOpts) -> Result<Config> {
     }
     if m.no_overlay {
         cfg.agent.show_overlay = false;
+    }
+    if m.no_instant {
+        cfg.agent.instant_commands = false;
     }
     Ok(cfg)
 }

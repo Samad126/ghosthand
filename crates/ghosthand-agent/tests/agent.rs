@@ -794,3 +794,130 @@ async fn only_the_configured_number_of_screenshots_stay_in_the_conversation() {
         assert_eq!(count_images(last), keep, "keep_images = {keep}");
     }
 }
+
+fn no_model_calls_expected() -> Arc<MockProvider> {
+    Arc::new(MockProvider::new(vec![]))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instant_commands_run_without_calling_the_model() {
+    let mock = Arc::new(MockPlatform::new(200, 200));
+    let provider = no_model_calls_expected();
+    let a = agent(&mock, provider.clone());
+    for (task, expect) in [
+        ("scroll down", Call::Scroll(0, 5)),
+        ("scroll up a bit", Call::Scroll(0, -2)),
+        ("open firefox", Call::Launch("firefox".into())),
+        (
+            "open example.com",
+            Call::OpenUrl("https://example.com".into()),
+        ),
+        ("type hello", Call::Type("hello".into())),
+    ] {
+        let s = a.start(task, StartOptions::default());
+        let r = finish(&s).await;
+        assert_eq!(r.state, SessionState::Finished, "{task}: {r:?}");
+        assert!(mock.calls().contains(&expect), "{task}: {:?}", mock.calls());
+    }
+    let s = a.start("press ctrl+t", StartOptions::default());
+    finish(&s).await;
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::Key("ctrl".into(), true)));
+    assert!(calls.contains(&Call::Key("t".into(), true)));
+    assert!(
+        provider.requests().is_empty(),
+        "the model must not be asked"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instant_commands_emit_events_like_any_other_action() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let s = agent(&mock, no_model_calls_expected()).start("scroll down", StartOptions::default());
+    let (_, mut rx) = s.subscribe();
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    let (past, _) = s.subscribe();
+    let _ = &mut rx;
+    assert!(past.iter().any(|e| matches!(
+        e,
+        Event::ActionStarted {
+            action: ghosthand_core::Action::Scroll { .. },
+            ..
+        }
+    )));
+    assert!(past
+        .iter()
+        .any(|e| matches!(e, Event::ActionFinished { outcome, .. } if outcome.ok)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instant_commands_still_pass_the_safety_gate() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = no_model_calls_expected();
+    let a = agent(&mock, provider.clone());
+    let s = a.start("press ctrl+alt+delete", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Failed);
+    assert!(r.error.unwrap().contains("blocked"));
+    assert!(mock.calls().iter().all(|c| !matches!(c, Call::Key(..))));
+    // Risky typed text needs a confirmation; the default confirmer refuses.
+    let s = a.start("type \"sudo rm -rf /\"", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Failed);
+    assert!(mock.calls().iter().all(|c| !matches!(c, Call::Type(..))));
+    assert!(provider.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn again_repeats_across_sessions_of_the_same_agent() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let a = agent(&mock, no_model_calls_expected());
+    finish(&a.start("scroll down 4", StartOptions::default())).await;
+    finish(&a.start("again", StartOptions::default())).await;
+    finish(&a.start("a little more", StartOptions::default())).await;
+    let scrolls: Vec<_> = mock
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::Scroll(..)))
+        .collect();
+    assert_eq!(
+        scrolls,
+        vec![Call::Scroll(0, 4), Call::Scroll(0, 4), Call::Scroll(0, 2)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_launch_falls_back_to_the_model_and_other_tasks_never_skip_it() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    mock.set_launch_fails(true);
+    let provider = Arc::new(MockProvider::new(vec![turn(
+        "",
+        vec![call("done", json!({"summary": "tried the menu instead"}))],
+    )]));
+    let s = agent(&mock, provider.clone()).start("open zzzapp", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.summary.as_deref(), Some("tried the menu instead"));
+    assert_eq!(provider.requests().len(), 1);
+
+    // A normal task is not mistaken for an instant command.
+    let provider = Arc::new(MockProvider::new(vec![turn("ok", vec![])]));
+    let s = agent(&mock, provider.clone()).start(
+        "open the calculator and compute 2+2",
+        StartOptions::default(),
+    );
+    finish(&s).await;
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instant_commands_can_be_turned_off() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![turn("hi", vec![])]));
+    let mut cfg = fast_config();
+    cfg.agent.instant_commands = false;
+    let s = Agent::new(mock.clone(), provider.clone(), cfg)
+        .start("scroll down", StartOptions::default());
+    finish(&s).await;
+    assert_eq!(provider.requests().len(), 1);
+    assert!(mock.calls().iter().all(|c| !matches!(c, Call::Scroll(..))));
+}

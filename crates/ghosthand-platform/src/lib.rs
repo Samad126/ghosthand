@@ -1,5 +1,7 @@
 //! OS backends. [`default_platform`] picks the right one for the running system.
 
+#[cfg(unix)]
+pub mod apps;
 pub mod keys;
 #[cfg(unix)]
 pub mod watch;

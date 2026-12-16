@@ -170,7 +170,9 @@ impl VoiceController {
                             emit(VoiceEvent::Partial(text.clone()));
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
                             if self.start_while_speaking && idle && early_text.is_none() && text.split_whitespace().count() >= 3 {
-                                let s = self.agent.start(text.clone(), self.start_opts.clone());
+                                // A partial transcript may be the start of a longer request: never an instant command.
+                                let opts = StartOptions { no_instant: true, ..self.start_opts.clone() };
+                                let s = self.agent.start(text.clone(), opts);
                                 self.started(&s);
                                 emit(VoiceEvent::SessionStarted { id: s.id(), early: true });
                                 early_text = Some(text);

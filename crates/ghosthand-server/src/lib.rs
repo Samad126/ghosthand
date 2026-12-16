@@ -590,6 +590,7 @@ async fn create_session(
             speed: req.speed,
             mouse_speed: req.mouse_speed,
             max_steps: req.max_steps,
+            ..Default::default()
         },
     );
     st.sessions.lock().unwrap().insert(s.id(), s.clone());
