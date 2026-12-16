@@ -488,6 +488,9 @@ fn spawn_voice_printer(
                 VoiceEvent::Partial(t) => println!("… {t}"),
                 VoiceEvent::Transcript(t) => println!("🎤 {t}"),
                 VoiceEvent::Command(c) => println!("(voice command: {c:?})"),
+                VoiceEvent::Answered(a) => {
+                    println!("(answered: {})", if a { "allowed" } else { "refused" })
+                }
                 VoiceEvent::SessionStarted { early, .. } => {
                     println!("(started{})", if early { " early" } else { "" })
                 }
@@ -556,9 +559,10 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
             }),
         )
     });
+    let (confirm, confirms) = asking_confirmer(&cfg, m.yes, screen.x11.as_ref());
     let agent = Agent::new(platform, provider, cfg.clone())
         .with_overlay(screen.overlay.clone())
-        .with_confirmer(confirmer(m.yes));
+        .with_confirmer(confirm);
     let speaker = ghosthand_voice::build_tts(&cfg.voice)
         .map_err(|e| anyhow!("{e}"))?
         .map(|t| {
@@ -577,6 +581,9 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
         let guards = guards.clone();
         let mut c = VoiceController::new(agent, stt, cfg.voice.clone())
             .start_while_speaking(early || cfg.agent.start_while_speaking);
+        if let Some(b) = confirms {
+            c = c.with_confirms(b);
+        }
         if let Some(sp) = speaker {
             c = c.with_speaker(sp);
         }
@@ -648,6 +655,7 @@ fn start_voice(
     state: &Arc<ghosthand_server::AppState>,
     overlay: Arc<dyn ghosthand_core::overlay::Overlay>,
     flags: &ListenFlags,
+    confirms: Option<Arc<ghosthand_core::confirm::ConfirmBroker>>,
 ) -> Result<VoiceRun> {
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
     let speaker = ghosthand_voice::build_tts(&cfg.voice)
@@ -663,6 +671,9 @@ fn start_voice(
         .map_err(|e| anyhow!("{e}"))?;
     let mut c = VoiceController::new(agent.clone(), stt, cfg.voice.clone())
         .start_while_speaking(flags.early || cfg.agent.start_while_speaking);
+    if let Some(b) = confirms {
+        c = c.with_confirms(b);
+    }
     if let Some(sp) = speaker {
         c = c.with_speaker(sp);
     }
@@ -735,9 +746,17 @@ async fn serve_instance(
         eprintln!("note: {w}\n      direct control, MCP tools and the voice endpoint still work; agent sessions will fail until a model is configured.");
     }
     let screen = build_overlay(&cfg, common.platform);
+    // Someone must be able to answer a question: the bar's buttons or the microphone. With neither
+    // (a bare `serve`), keep the old behaviour: ask on the terminal, or refuse.
+    let can_answer = screen.x11.is_some() || up.as_ref().is_some_and(|u| u.listen.is_some());
+    let (confirm, confirms) = if can_answer {
+        asking_confirmer(&cfg, m.yes, screen.x11.as_ref())
+    } else {
+        (confirmer(m.yes), None)
+    };
     let agent = Agent::new(platform, provider.clone(), cfg.clone())
         .with_overlay(screen.overlay.clone())
-        .with_confirmer(confirmer(m.yes));
+        .with_confirmer(confirm);
     let hosts = addr
         .ip()
         .is_loopback()
@@ -788,6 +807,7 @@ async fn serve_instance(
             &state,
             screen.overlay.clone(),
             flags,
+            confirms.clone(),
         )?);
     }
     let mcp = ghosthand_mcp::McpServer::new(agent, screen.overlay.clone());

@@ -321,6 +321,32 @@ impl App {
         rule(ui);
         ui.add_space(10.0);
 
+        if let Some(q) = self.engine.pending_confirm() {
+            // A risky action is waiting: the same Allow / Deny as on the on-screen bar.
+            let mut answer = None;
+            card(ui, |ui| {
+                ui.label(RichText::new(q.prompt()).size(14.0).color(WARN));
+                ui.label(
+                    RichText::new("Say yes or no, or choose. No answer counts as no.")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Allow", true).clicked() {
+                        answer = Some(true);
+                    }
+                    if secondary(ui, "Deny", true).clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if let Some(a) = answer {
+                self.engine.answer_confirm(a);
+            }
+            ui.add_space(8.0);
+        }
+
         if let Some(p) = problem {
             banner(ui, &p, || self.engine.clear_problem());
             ui.add_space(8.0);

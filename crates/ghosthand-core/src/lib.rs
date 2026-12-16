@@ -5,6 +5,7 @@ pub mod action;
 pub mod api;
 pub mod audio;
 pub mod config;
+pub mod confirm;
 pub mod decide;
 pub mod error;
 pub mod event;

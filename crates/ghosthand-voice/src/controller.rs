@@ -3,8 +3,11 @@
 use crate::tts::{announce_with, Speaker, ECHO_WINDOW};
 use crate::vad::{Vad, VadConfig, VadEvent};
 use ghosthand_agent::{Agent, Session, StartOptions};
-use ghosthand_core::audio::{echo_overlap, is_noise, parse_command_with, Pcm, Stt, VoiceCommand};
+use ghosthand_core::audio::{
+    echo_overlap, is_noise, parse_command_with, parse_confirm_answer, Pcm, Stt, VoiceCommand,
+};
 use ghosthand_core::config::{BargeIn, VoiceConfig};
+use ghosthand_core::confirm::ConfirmBroker;
 use ghosthand_core::decide::{Decider, HeuristicDecider};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -18,6 +21,8 @@ pub enum VoiceEvent {
     /// Final transcript of an utterance.
     Transcript(String),
     Command(VoiceCommand),
+    /// A spoken answer to "Allow?": `true` = allowed, `false` = refused.
+    Answered(bool),
     /// Heard, but judged not to be addressed to Ghosthand (`voice.ignore_unaddressed`).
     Ignored(String),
     /// The user started talking over a spoken reply, which was cut off.
@@ -45,6 +50,7 @@ pub struct VoiceController {
     on_session: Option<SessionHook>,
     speaker: Option<Arc<Speaker>>,
     decider: Option<Arc<dyn Decider>>,
+    confirms: Option<Arc<ConfirmBroker>>,
 }
 
 enum Job {
@@ -67,7 +73,15 @@ impl VoiceController {
             on_session: None,
             speaker: None,
             decider: None,
+            confirms: None,
         }
+    }
+
+    /// Let spoken "yes" / "no" answer the question "Allow?" while one is pending (see
+    /// [`ConfirmBroker`]). With none pending those words are ordinary speech.
+    pub fn with_confirms(mut self, b: Arc<ConfirmBroker>) -> Self {
+        self.confirms = Some(b);
+        self
     }
 
     pub fn start_while_speaking(mut self, on: bool) -> Self {
@@ -234,6 +248,21 @@ impl VoiceController {
                                 continue;
                             }
                             emit(VoiceEvent::Transcript(text.clone()));
+                            // While a question is waiting, a bare "yes" / "no" answers it. It is
+                            // never also a task or a correction.
+                            if let Some(b) = self.confirms.as_ref().filter(|b| b.pending().is_some()) {
+                                let said = parse_confirm_answer(
+                                    &text,
+                                    &self.cfg.approve_words,
+                                    &self.cfg.deny_words,
+                                );
+                                if let Some(allow) = said {
+                                    if b.resolve(allow) {
+                                        emit(VoiceEvent::Answered(allow));
+                                        continue;
+                                    }
+                                }
+                            }
                             let live = session.clone().filter(|s| !s.state().is_terminal());
                             let command = parse_command_with(&text, &self.cfg.cancel_words);
                             if let (Some(cmd), Some(s)) = (command.clone(), live.as_ref()) {

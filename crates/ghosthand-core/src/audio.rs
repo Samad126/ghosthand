@@ -194,6 +194,68 @@ pub fn parse_command_with(text: &str, extra_stop: &[String]) -> Option<VoiceComm
     }
 }
 
+/// Words that answer "Allow?" with yes, in English and Azerbaijani (`voice.approve_words` adds more).
+const APPROVE_WORDS: &[&str] = &[
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "ok",
+    "okay",
+    "sure",
+    "allow",
+    "allow it",
+    "approve",
+    "approved",
+    "confirm",
+    "confirmed",
+    "go ahead",
+    "do it",
+    "send it",
+    "proceed",
+    "bəli",
+    "hə",
+    "olar",
+    "təsdiq",
+    "icazə ver",
+];
+/// Words that answer it with no (`voice.deny_words` adds more).
+const DENY_WORDS: &[&str] = &[
+    "no",
+    "nope",
+    "nah",
+    "deny",
+    "denied",
+    "don t",
+    "do not",
+    "don t do it",
+    "skip",
+    "not now",
+    "yox",
+    "xeyr",
+];
+
+/// A spoken answer to "Allow?": `Some(true)` for yes, `Some(false)` for no. Only a whole
+/// utterance counts ("yes", not "yes please open the browser"), so ordinary speech can never
+/// approve something by accident; anything else is `None` and is treated as a normal request.
+pub fn parse_confirm_answer(text: &str, approve: &[String], deny: &[String]) -> Option<bool> {
+    let t = normalize(text);
+    if t.is_empty() {
+        return None;
+    }
+    let hit = |builtin: &[&str], extra: &[String]| {
+        builtin.iter().any(|w| normalize(w) == t) || extra.iter().any(|w| normalize(w) == t)
+    };
+    // "No" wins a tie, so a word in both lists can never approve.
+    if hit(DENY_WORDS, deny) {
+        Some(false)
+    } else if hit(APPROVE_WORDS, approve) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// How much of `heard` is covered by `spoken`: the fraction of the distinct words of `heard` that
 /// also occur in `spoken` (0.0 to 1.0). Used to recognise the agent's own voice coming back
 /// through the microphone. Utterances of fewer than three words are never judged (returns 0.0):

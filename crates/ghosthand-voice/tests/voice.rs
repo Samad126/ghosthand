@@ -1,7 +1,9 @@
 use ghosthand_agent::Agent;
 use ghosthand_core::audio::{Pcm, Stt, SAMPLE_RATE};
 use ghosthand_core::config::{Config, SpeedProfile, SttKind, VoiceConfig};
+use ghosthand_core::confirm::ConfirmBroker;
 use ghosthand_core::event::{Event, SessionState};
+use ghosthand_core::executor::Confirmer;
 use ghosthand_core::mock::MockPlatform;
 use ghosthand_core::model::{ContentBlock, Role};
 use ghosthand_models::mock::{ScriptedCall, Turn};
@@ -1130,4 +1132,103 @@ fn without_a_key_or_a_server_the_error_says_what_to_do_and_it_can_be_switched_of
         ..no_cloud_key()
     };
     assert!(ghosthand_voice::build_stt_with(&off, &[port]).is_err());
+}
+
+// ---- answering "Allow?" by voice ---------------------------------------------------------------
+
+/// A risky action asking for permission on another thread; the answer arrives on the channel.
+fn waiting_question(b: &Arc<ConfirmBroker>) -> std::sync::mpsc::Receiver<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let b2 = b.clone();
+    std::thread::spawn(move || {
+        let a = ghosthand_core::action::Action::Type { text: "x".into() };
+        let _ = tx.send(b2.confirm(&a, "this presses the button \"Send\""));
+    });
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while b.pending().is_none() {
+        assert!(
+            std::time::Instant::now() < end,
+            "the question never appeared"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rx
+}
+
+fn spoken_once() -> Vec<i16> {
+    let mut audio = silence(300);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    audio
+}
+
+async fn say_while_asked(
+    said: &str,
+    cfg: VoiceConfig,
+    pending: bool,
+) -> (
+    Option<bool>,
+    Vec<VoiceEvent>,
+    Option<ghosthand_agent::Session>,
+    Arc<ConfirmBroker>,
+) {
+    let (agent, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let b = Arc::new(ConfirmBroker::new(Duration::from_secs(30)));
+    let rx = pending.then(|| waiting_question(&b));
+    let c =
+        VoiceController::new(agent, Arc::new(MockStt::always(said)), cfg).with_confirms(b.clone());
+    let (s, ev) = run(c, spoken_once()).await;
+    let answer = rx.and_then(|rx| rx.recv_timeout(Duration::from_millis(500)).ok());
+    (answer, ev, s, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_yes_allows_the_waiting_action_and_is_not_also_a_task() {
+    let (answer, ev, s, _) = say_while_asked("Yes.", VoiceConfig::default(), true).await;
+    assert_eq!(answer, Some(true));
+    assert!(ev.contains(&VoiceEvent::Answered(true)), "{ev:?}");
+    assert!(s.is_none(), "the answer must not start a task");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_no_or_xeyr_refuses_it() {
+    for no in ["No", "xeyr"] {
+        let (answer, ev, s, _) = say_while_asked(no, VoiceConfig::default(), true).await;
+        assert_eq!(answer, Some(false), "{no}");
+        assert!(ev.contains(&VoiceEvent::Answered(false)), "{ev:?}");
+        assert!(s.is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_speech_does_not_answer_and_the_question_stays() {
+    let (answer, ev, _s, b) =
+        say_while_asked("open the calculator app", VoiceConfig::default(), true).await;
+    assert_eq!(answer, None, "ordinary speech is not an answer");
+    assert!(
+        !ev.iter().any(|e| matches!(e, VoiceEvent::Answered(_))),
+        "{ev:?}"
+    );
+    assert!(b.pending().is_some(), "still waiting for a real answer");
+    b.resolve(false); // let the waiting thread finish
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn yes_means_nothing_special_when_no_question_is_waiting() {
+    let (_, ev, _s, b) = say_while_asked("yes", VoiceConfig::default(), false).await;
+    assert!(
+        !ev.iter().any(|e| matches!(e, VoiceEvent::Answered(_))),
+        "{ev:?}"
+    );
+    assert!(b.pending().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn your_own_approve_words_count() {
+    let cfg = VoiceConfig {
+        approve_words: vec!["tamam".into()],
+        ..Default::default()
+    };
+    let (answer, ..) = say_while_asked("tamam", cfg, true).await;
+    assert_eq!(answer, Some(true));
 }
