@@ -41,6 +41,13 @@ pub fn print_event(ev: &Event, streaming_text: &mut bool) -> bool {
                     "  ✗ {}",
                     outcome.message.as_deref().unwrap_or("failed")
                 );
+            } else if let Some(m) = outcome
+                .message
+                .as_deref()
+                .filter(|m| m.starts_with("dry-run"))
+            {
+                // A dry run does nothing, so say what would have happened.
+                let _ = writeln!(out, "  · {m}");
             }
         }
         Event::Finished { summary } => {

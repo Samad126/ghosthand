@@ -529,6 +529,7 @@ fn direct_executor(common: &CommonOpts, yes: bool) -> Result<Executor> {
         SafetyPolicy::new(cfg.safety.clone()),
     )
     .with_speed(cfg.agent.speed, cfg.agent.mouse_speed)
+    .with_mode(cfg.agent.mode)
     .with_confirmer(confirmer(yes)))
 }
 

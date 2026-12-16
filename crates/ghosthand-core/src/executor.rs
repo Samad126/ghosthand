@@ -2,7 +2,7 @@
 
 use crate::a11y::{node_at, usable_nodes, A11yNode};
 use crate::action::{Action, ActionOutcome, MouseButton};
-use crate::config::SpeedProfile;
+use crate::config::{InputMode, SpeedProfile};
 use crate::error::{Error, Result};
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
@@ -42,6 +42,7 @@ pub struct Executor {
     policy: SafetyPolicy,
     confirmer: Arc<dyn Confirmer>,
     speed: SpeedProfile,
+    mode: InputMode,
     mouse_speed: f32,
     stop: Arc<AtomicBool>,
     click_times: Mutex<VecDeque<Instant>>,
@@ -61,6 +62,7 @@ impl Executor {
             policy,
             confirmer: Arc::new(DenyUnconfirmed),
             speed: SpeedProfile::Default,
+            mode: InputMode::Drive,
             mouse_speed: 1.0,
             stop: Arc::new(AtomicBool::new(false)),
             click_times: Mutex::new(VecDeque::new()),
@@ -72,6 +74,16 @@ impl Executor {
         self.speed = speed;
         self.mouse_speed = mouse_speed;
         self
+    }
+
+    /// How much this executor may do (see [`InputMode`]).
+    pub fn with_mode(mut self, mode: InputMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    pub fn mode(&self) -> InputMode {
+        self.mode
     }
 
     pub fn with_confirmer(mut self, c: Arc<dyn Confirmer>) -> Self {
@@ -315,6 +327,59 @@ impl Executor {
         Ok(())
     }
 
+    /// Guide and background modes refuse what they must not do. (Dry-run is handled separately:
+    /// it checks everything, then stops short of the input.)
+    fn mode_gate(&self, action: &Action) -> Result<()> {
+        if !action.is_mutating() {
+            return Ok(());
+        }
+        match self.mode {
+            InputMode::Drive | InputMode::DryRun => Ok(()),
+            InputMode::Guide => Err(Error::Denied(
+                "guide mode: Ghosthand explains and points, it never clicks, types or presses keys"
+                    .into(),
+            )),
+            InputMode::Background => match action {
+                Action::PressControl { .. } | Action::SetText { .. } | Action::OpenUrl { .. } => {
+                    Ok(())
+                }
+                _ => Err(Error::Denied(
+                    "background mode: only accessibility controls (press_control, set_text) may be used; pixel clicks and typed keys would move the pointer or type into whatever has focus"
+                        .into(),
+                )),
+            },
+        }
+    }
+
+    /// Show where the action would land and report it, without sending any input. Safety denials
+    /// were already raised; a question that would have been asked is mentioned in the result.
+    fn dry_run(&self, action: &Action, verdicts: &[Verdict]) -> Result<ActionOutcome> {
+        let at = match action {
+            Action::Click { x, y, .. }
+            | Action::MouseMove { x, y }
+            | Action::Scroll { x, y, .. } => Some(Point::new(*x, *y)),
+            Action::Drag { from_x, from_y, .. } => Some(Point::new(*from_x, *from_y)),
+            Action::PressControl { n } | Action::SetText { n, .. } => {
+                Some(self.control(*n)?.center())
+            }
+            _ => None,
+        };
+        if let Some(p) = at {
+            self.show_cursor(p);
+            let _ = self.overlay.draw(OverlayItem::Highlight {
+                at: p,
+                color: crate::overlay::Color::ACCENT,
+            });
+        }
+        let mut msg = format!("dry-run: would {}", action.describe());
+        for v in verdicts {
+            if let Verdict::Confirm(r) = v {
+                msg.push_str(&format!(" (it would ask first: {r})"));
+            }
+        }
+        Ok(ActionOutcome::msg(msg))
+    }
+
     /// Execute one action. Safety denials and platform failures are returned as `Err`;
     /// a model-recoverable problem should be turned into an error outcome by the caller.
     pub fn execute(&self, action: &Action) -> Result<ActionOutcome> {
@@ -325,15 +390,22 @@ impl Executor {
         if let Some(Verdict::Deny(r)) = verdicts.iter().find(|v| matches!(v, Verdict::Deny(_))) {
             return Err(Error::Denied(r.clone()));
         }
-        for v in &verdicts {
-            if let Verdict::Confirm(r) = v {
-                if !self.confirmer.confirm(action, r) {
-                    return Err(Error::Denied(format!("not confirmed: {r}")));
+        self.mode_gate(action)?;
+        let dry_run = self.mode == InputMode::DryRun && action.is_mutating();
+        if !dry_run {
+            for v in &verdicts {
+                if let Verdict::Confirm(r) = v {
+                    if !self.confirmer.confirm(action, r) {
+                        return Err(Error::Denied(format!("not confirmed: {r}")));
+                    }
                 }
             }
         }
         if action.is_mutating() {
             self.deny_if_blocked_window()?;
+        }
+        if dry_run {
+            return self.dry_run(action, &verdicts);
         }
         if action.is_click() {
             self.pace_click()?;
@@ -456,6 +528,22 @@ impl Executor {
                 self.show_cursor(node.center());
                 self.platform.a11y_set_text(&node, text)?;
                 Ok(ActionOutcome::msg(format!("set the text of {}", node.label())))
+            }
+            Action::Point { x, y, label } => {
+                let at = Point::new(*x, *y);
+                self.show_cursor(at);
+                let _ = self.overlay.draw(OverlayItem::Highlight {
+                    at,
+                    color: crate::overlay::Color::ACCENT,
+                });
+                if let Some(l) = label.as_deref().filter(|l| !l.trim().is_empty()) {
+                    let _ = self.overlay.draw(OverlayItem::Text {
+                        at: Point::new(x.saturating_add(18), y.saturating_add(18)),
+                        text: l.chars().take(60).collect(),
+                        color: crate::overlay::Color::ACCENT,
+                    });
+                }
+                Ok(ActionOutcome::ok())
             }
             Action::Launch { name } => {
                 self.platform.launch_app(name)?;

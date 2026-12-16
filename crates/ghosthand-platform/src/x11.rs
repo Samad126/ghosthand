@@ -104,8 +104,10 @@ pub struct X11Platform {
     atoms: Atoms,
     keymap: Mutex<Keymap>,
     clipboard: Mutex<Option<arboard::Clipboard>>,
-    /// Accessibility belongs to the user's own session: only used when connected to `$DISPLAY`,
-    /// never to a nested or remote display whose coordinates would not match the bus.
+    /// Accessibility comes from the session's AT-SPI bus, which knows nothing about which X server
+    /// we are on. It is therefore only used for `connect()` (the display named by `$DISPLAY`),
+    /// never when a caller picks another display explicitly. (If `$DISPLAY` itself points at an
+    /// X server other than your session's, switch it off with `agent.a11y = false`.)
     #[cfg(feature = "atspi")]
     a11y: Option<crate::a11y::Atspi>,
 }

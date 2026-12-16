@@ -77,7 +77,8 @@ impl McpServer {
             overlay.clone(),
             SafetyPolicy::new(cfg.safety.clone()),
         )
-        .with_speed(cfg.agent.speed, cfg.agent.mouse_speed);
+        .with_speed(cfg.agent.speed, cfg.agent.mouse_speed)
+        .with_mode(cfg.agent.mode);
         Arc::new(Self {
             max_image_side: cfg.agent.max_image_side,
             executor: Arc::new(executor),

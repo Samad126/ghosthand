@@ -67,6 +67,7 @@ impl Scale {
         match &mut a {
             Action::MouseMove { x, y }
             | Action::Click { x, y, .. }
+            | Action::Point { x, y, .. }
             | Action::Scroll { x, y, .. } => {
                 *x = self.px(*x);
                 *y = self.py(*y);
@@ -128,6 +129,18 @@ mod tests {
             }
         );
         assert_eq!(s.to_real(&Action::Wait { ms: 5 }), Action::Wait { ms: 5 });
+        assert_eq!(
+            s.to_real(&Action::Point {
+                x: 3,
+                y: 4,
+                label: Some("x".into())
+            }),
+            Action::Point {
+                x: 6,
+                y: 8,
+                label: Some("x".into())
+            }
+        );
     }
 
     #[test]

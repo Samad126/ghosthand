@@ -91,6 +91,14 @@ pub enum Action {
         n: usize,
         text: String,
     },
+    /// Show the user a place on screen (a ring and an optional label) without touching it.
+    /// Used by guide mode.
+    Point {
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        label: Option<String>,
+    },
     /// Start an installed application by name (matched against desktop entries; never a shell).
     Launch {
         name: String,
@@ -129,6 +137,7 @@ impl Action {
             Action::OpenUrl { .. } => "open_url",
             Action::Launch { .. } => "launch",
             Action::PressControl { .. } => "press_control",
+            Action::Point { .. } => "point",
             Action::SetText { .. } => "set_text",
             Action::Annotate { .. } => "annotate",
             Action::ClearOverlay => "clear_overlay",
@@ -148,6 +157,7 @@ impl Action {
                 | Action::ClipboardGet
                 | Action::Wait { .. }
                 | Action::Annotate { .. }
+                | Action::Point { .. }
                 | Action::ClearOverlay
                 | Action::Done { .. }
         )
@@ -159,6 +169,57 @@ impl Action {
             self,
             Action::Click { .. } | Action::Drag { .. } | Action::PressControl { .. }
         )
+    }
+}
+
+impl Action {
+    /// A short plain-language description ("click at 10, 20"), used in dry runs and logs.
+    /// Typed text is shortened.
+    pub fn describe(&self) -> String {
+        let clip = |s: &str| -> String {
+            let one: String = s.chars().take(40).collect();
+            if s.chars().count() > 40 {
+                format!("{one}…")
+            } else {
+                one
+            }
+        };
+        match self {
+            Action::MouseMove { x, y } => format!("move the pointer to {x}, {y}"),
+            Action::Click {
+                x,
+                y,
+                button,
+                count,
+            } => format!(
+                "{}{:?} click at {x}, {y}",
+                if *count > 1 {
+                    format!("{count}x ")
+                } else {
+                    String::new()
+                },
+                button
+            )
+            .to_lowercase(),
+            Action::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } => {
+                format!("drag from {from_x}, {from_y} to {to_x}, {to_y}")
+            }
+            Action::Scroll { x, y, dx, dy } => format!("scroll by {dx}, {dy} at {x}, {y}"),
+            Action::Type { text } => format!("type “{}”", clip(text)),
+            Action::Key { keys } => format!("press {keys}"),
+            Action::ClipboardSet { .. } => "replace the clipboard text".into(),
+            Action::OpenUrl { url } => format!("open {}", clip(url)),
+            Action::Launch { name } => format!("start {}", clip(name)),
+            Action::FocusWindow { id } => format!("bring window {id} to the front"),
+            Action::PressControl { n } => format!("press control #{n}"),
+            Action::SetText { n, .. } => format!("set the text of control #{n}"),
+            other => other.name().replace('_', " "),
+        }
     }
 }
 

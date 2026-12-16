@@ -1197,3 +1197,221 @@ async fn latency_log_is_off_by_default_and_covers_instant_commands() {
     assert_eq!((rows[0].action.as_str(), rows[0].turn), ("scroll", 0));
     assert!(rows[0].timings.dispatch_ms.is_some() && rows[0].timings.transport_ms.is_none());
 }
+
+#[derive(Default)]
+struct Drawn(std::sync::Mutex<Vec<ghosthand_core::overlay::OverlayItem>>);
+impl ghosthand_core::overlay::Overlay for Drawn {
+    fn draw(&self, item: ghosthand_core::overlay::OverlayItem) -> Result<u64> {
+        self.0.lock().unwrap().push(item);
+        Ok(1)
+    }
+    fn remove(&self, _: u64) -> Result<()> {
+        Ok(())
+    }
+    fn clear(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn mode_agent(
+    mock: &Arc<MockPlatform>,
+    provider: Arc<dyn ModelProvider>,
+    mode: ghosthand_core::config::InputMode,
+) -> Agent {
+    let mut cfg = fast_config();
+    cfg.agent.mode = mode;
+    Agent::new(mock.clone(), provider, cfg)
+}
+
+fn input_calls(m: &MockPlatform) -> Vec<Call> {
+    m.calls()
+        .into_iter()
+        .filter(|c| !matches!(c, Call::Move(_)))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guide_mode_points_and_never_acts() {
+    use ghosthand_core::config::InputMode;
+    let mock = Arc::new(MockPlatform::new(400, 300));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn(
+            "The Save button is here.",
+            vec![
+                call("point", json!({"x": 200, "y": 100, "label": "Save"})),
+                // A model that ignores the instructions is still stopped.
+                call("click", json!({"x": 200, "y": 100})),
+            ],
+        ),
+        turn(
+            "",
+            vec![call("done", json!({"summary": "Click Save, top right."}))],
+        ),
+    ]));
+    let drawn = Arc::new(Drawn::default());
+    let s = mode_agent(&mock, provider.clone(), InputMode::Guide)
+        .with_overlay(drawn.clone())
+        .start("how do I save?", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    assert_eq!(r.summary.as_deref(), Some("Click Save, top right."));
+    assert!(
+        mock.calls().is_empty(),
+        "guide mode touched the machine: {:?}",
+        mock.calls()
+    );
+    let items = drawn.0.lock().unwrap().clone();
+    assert!(items.iter().any(|i| matches!(i, ghosthand_core::overlay::OverlayItem::Highlight { at, .. } if *at == Point::new(200, 100))));
+    assert!(items.iter().any(
+        |i| matches!(i, ghosthand_core::overlay::OverlayItem::Text { text, .. } if text == "Save")
+    ));
+    // The model was only offered tools that fit, and was told the rules.
+    let first = &provider.requests()[0];
+    let names = tool_names(first);
+    assert!(names.contains(&"point".to_string()) && names.contains(&"screenshot".to_string()));
+    for banned in ["click", "type", "key", "drag", "scroll", "press_control"] {
+        assert!(
+            !names.contains(&banned.to_string()),
+            "{banned} offered in guide mode"
+        );
+    }
+    assert!(first.system.as_deref().unwrap().contains("guide mode"));
+    // And the refused click came back as an error the model can read.
+    let seen = provider.requests()[1]
+        .messages
+        .iter()
+        .map(texts)
+        .collect::<String>();
+    assert!(seen.contains("guide mode"), "{seen}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dry_run_plans_without_input_and_ignores_the_user_moving_the_mouse() {
+    use ghosthand_core::config::InputMode;
+    let mock = Arc::new(MockPlatform::new(400, 300));
+    let m2 = mock.clone();
+    let mut p = Hooked::new(vec![
+        turn(
+            "",
+            vec![
+                call("click", json!({"x": 100, "y": 50})),
+                call("type", json!({"text": "hello"})),
+                call("key", json!({"keys": "Return"})),
+            ],
+        ),
+        turn("", vec![call("click", json!({"x": 120, "y": 60}))]),
+        turn("", vec![call("done", json!({"summary": "planned"}))]),
+    ]);
+    // The user wanders off with the mouse while the model thinks: irrelevant, nothing is driven.
+    p.hook = Box::new(move |n| {
+        if n == 1 {
+            let _ = m2.mouse_move(Point::new(390, 290));
+        }
+    });
+    let inner = p.inner.clone();
+    let s = mode_agent(&mock, Arc::new(p), InputMode::DryRun)
+        .start("do the thing", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished, "{r:?}");
+    assert!(input_calls(&mock).is_empty(), "{:?}", mock.calls());
+    let seen = inner.requests()[1]
+        .messages
+        .iter()
+        .map(texts)
+        .collect::<String>();
+    assert!(
+        seen.contains("dry-run: would left click at 100, 50"),
+        "{seen}"
+    );
+    assert!(seen.contains("dry-run: would type"), "{seen}");
+    assert!(inner.requests()[0]
+        .system
+        .as_deref()
+        .unwrap()
+        .contains("dry run"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_can_override_the_configured_mode() {
+    use ghosthand_core::config::InputMode;
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("type", json!({"text": "x"}))]),
+        turn("", vec![call("done", json!({"summary": "ok"}))]),
+    ]));
+    let a = mode_agent(&mock, provider, InputMode::Drive);
+    let s = a.start(
+        "t",
+        StartOptions {
+            mode: Some(InputMode::DryRun),
+            ..Default::default()
+        },
+    );
+    finish(&s).await;
+    assert!(input_calls(&mock).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_mode_works_through_controls_and_refuses_pixels() {
+    use ghosthand_core::config::InputMode;
+    let mock = form_platform();
+    let provider = Arc::new(MockProvider::new(vec![
+        turn(
+            "",
+            vec![
+                call("click", json!({"x": 140, "y": 120})),
+                call("press_control", json!({"n": 1})),
+            ],
+        ),
+        turn("", vec![call("done", json!({"summary": "pressed OK"}))]),
+    ]));
+    let s = mode_agent(&mock, provider.clone(), InputMode::Background)
+        .start("confirm the dialog", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert_eq!(mock.calls(), vec![Call::Press("ok".into())]);
+    let names = tool_names(&provider.requests()[0]);
+    assert!(
+        names.contains(&"press_control".to_string()) && names.contains(&"set_text".to_string())
+    );
+    for banned in ["click", "type", "key", "scroll", "point"] {
+        assert!(!names.contains(&banned.to_string()), "{banned}");
+    }
+    let seen = provider.requests()[1]
+        .messages
+        .iter()
+        .map(texts)
+        .collect::<String>();
+    assert!(seen.contains("background mode"), "{seen}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_mode_without_accessibility_fails_clearly() {
+    use ghosthand_core::config::InputMode;
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![]));
+    let s = mode_agent(&mock, provider.clone(), InputMode::Background)
+        .start("t", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Failed);
+    assert!(r.error.unwrap().contains("accessibility"));
+    assert!(provider.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instant_commands_respect_the_mode_too() {
+    use ghosthand_core::config::InputMode;
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = no_model_calls_expected();
+    // Dry run: reported, not done.
+    let s = mode_agent(&mock, provider.clone(), InputMode::DryRun)
+        .start("scroll down", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert!(input_calls(&mock).is_empty());
+    let ev = s.events();
+    assert!(ev.iter().any(|e| matches!(e, Event::ActionFinished { outcome, .. } if outcome.message.as_deref().is_some_and(|m| m.starts_with("dry-run")))));
+    // Guide: refused.
+    let s =
+        mode_agent(&mock, provider, InputMode::Guide).start("scroll down", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Failed);
+    assert!(input_calls(&mock).is_empty());
+}

@@ -346,6 +346,7 @@ pub fn spec() -> Value {
                     "speed": {"type": "string", "enum": ["careful", "default", "fastest"]},
                     "mouse_speed": {"type": "number"},
                     "max_steps": {"type": "integer"},
+                    "mode": {"type": "string", "enum": ["drive", "dry_run", "guide", "background"]},
                     "emit_frames": {"type": "boolean"},
                 }), &["task"]),
                 "SessionInfo": object(json!({

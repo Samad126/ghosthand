@@ -15,7 +15,7 @@ pub use session::{Session, SessionResult};
 
 use futures::StreamExt;
 use ghosthand_core::action::{Action, ActionOutcome};
-use ghosthand_core::config::{Config, SpeedProfile};
+use ghosthand_core::config::{Config, InputMode, SpeedProfile};
 use ghosthand_core::event::{Event, SessionState};
 use ghosthand_core::executor::{Confirmer, DenyUnconfirmed, Executor};
 use ghosthand_core::frame::{EncodedImage, Frame};
@@ -50,6 +50,8 @@ pub struct StartOptions {
     /// Never treat the task as an instant command. Used for requests that may still be
     /// incomplete, such as a partial transcript of someone who is still talking.
     pub no_instant: bool,
+    /// Override `agent.mode` for this session.
+    pub mode: Option<InputMode>,
 }
 
 #[derive(Clone)]
@@ -103,12 +105,14 @@ impl Agent {
         let stop = Arc::new(AtomicBool::new(false));
         let speed = opts.speed.unwrap_or(self.config.agent.speed);
         let mouse_speed = opts.mouse_speed.unwrap_or(self.config.agent.mouse_speed);
+        let mode = opts.mode.unwrap_or(self.config.agent.mode);
         let executor = Executor::new(
             self.platform.clone(),
             self.overlay.clone(),
             SafetyPolicy::new(self.config.safety.clone()),
         )
         .with_speed(speed, mouse_speed)
+        .with_mode(mode)
         .with_confirmer(self.confirmer.clone())
         .with_stop_flag(stop.clone());
 
@@ -512,7 +516,10 @@ impl Runner {
         let index = self.action_index;
 
         // The human grabbed the mouse since our last action? Back off.
-        if real_action.is_mutating() && self.cfg.safety.abort_on_user_input {
+        if real_action.is_mutating()
+            && self.cfg.safety.abort_on_user_input
+            && self.executor.mode() == InputMode::Drive
+        {
             if let (Some(last), Ok(now)) = (
                 self.last_cursor,
                 self.blocking(|ex| ex.platform().cursor_position()).await,
@@ -809,7 +816,52 @@ impl Runner {
             .system_prompt
             .clone()
             .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+        let mode = self.executor.mode();
+        if mode == InputMode::Background && !self.a11y_on {
+            return Err(Error::Unsupported(
+                "background mode needs accessibility controls (AT-SPI), which are not available here; use drive, dry-run or guide mode".into(),
+            ));
+        }
         let mut tools = action_tools();
+        match mode {
+            InputMode::Drive => {}
+            InputMode::DryRun => system.push_str(" This is a dry run: your actions are shown to the user but nothing is actually clicked or typed, and each result says what would have happened. Plan as usual and call done when the plan is complete."),
+            InputMode::Guide => system.push_str(" You are in guide mode: you cannot click, type or press keys. Explain what to do and show the user where with the point tool (a ring and a short label); then call done with a short explanation."),
+            InputMode::Background => system.push_str(" You are in background mode: you cannot click, move the pointer, scroll or type keys. Work only through the numbered controls with press_control and set_text."),
+        }
+        match mode {
+            InputMode::Guide => tools.retain(|t| {
+                !matches!(
+                    t.name.as_str(),
+                    "click"
+                        | "mouse_move"
+                        | "drag"
+                        | "scroll"
+                        | "type"
+                        | "key"
+                        | "clipboard_set"
+                        | "open_url"
+                        | "focus_window"
+                        | "press_control"
+                        | "set_text"
+                )
+            }),
+            InputMode::Background => tools.retain(|t| {
+                !matches!(
+                    t.name.as_str(),
+                    "click"
+                        | "mouse_move"
+                        | "drag"
+                        | "scroll"
+                        | "type"
+                        | "key"
+                        | "clipboard_set"
+                        | "focus_window"
+                        | "point"
+                )
+            }),
+            _ => tools.retain(|t| t.name != "point"),
+        }
         if self.a11y_on {
             system.push_str(" When you are given a numbered list of the app's controls, prefer press_control and set_text with the control's number over clicking pixels; the numbers are only valid for the most recent list. Pressing a control that sends, deletes, pays or submits will ask the user first.");
         } else {
@@ -1076,6 +1128,8 @@ fn describe(a: &Action) -> String {
         Action::Screenshot { .. } => "Looking at the screen".into(),
         Action::OpenUrl { .. } => "Opening a link".into(),
         Action::Launch { name } => format!("Opening {}", tail(name, 40)),
+        Action::Point { label: Some(l), .. } => format!("Pointing: {}", tail(l, 40)),
+        Action::Point { .. } => "Pointing".into(),
         other => other.name().replace('_', " "),
     }
 }

@@ -640,3 +640,54 @@ async fn monitors_endpoint_and_per_monitor_screenshots() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_can_ask_for_dry_run_or_guide_mode() {
+    let f = fixture(
+        vec![
+            turn("", vec![("click", json!({"x": 3, "y": 4}))]),
+            turn("", vec![("done", json!({"summary": "planned"}))]),
+        ],
+        None,
+    );
+    let app = router(f.state.clone());
+    let (s, b, _) = call(
+        &app,
+        "POST",
+        "/v1/sessions",
+        Some(json!({"task": "plan it", "mode": "dry_run"})),
+        true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&b));
+    let id = json_of(&b)["id"].as_str().unwrap().to_string();
+    let (_, b, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/sessions/{id}/events"),
+        None,
+        true,
+    )
+    .await;
+    let text = String::from_utf8(b).unwrap();
+    assert!(text.contains("dry-run: would"), "{text}");
+    assert!(
+        f.mock
+            .calls()
+            .iter()
+            .all(|c| !matches!(c, Call::Button(..))),
+        "a dry run must not click: {:?}",
+        f.mock.calls()
+    );
+
+    // An unknown mode is a client error, not a silent fallback to driving the machine.
+    let (s, _, _) = call(
+        &app,
+        "POST",
+        "/v1/sessions",
+        Some(json!({"task": "x", "mode": "yolo"})),
+        true,
+    )
+    .await;
+    assert!(s.is_client_error(), "{s}");
+}

@@ -151,6 +151,19 @@ Simple requests skip the model entirely: they are matched by a small built-in gr
 
 Anything else, including task-shaped requests such as "open the calculator and compute 17 * 23", goes to the model as before. If an instant command fails before doing anything (for example an app that is not installed), the model takes over; a safety refusal is final. Turn it off with `agent.instant_commands = false` or `--no-instant`. A partial transcript from `--early` is never run as an instant command. `ghosthand doctor` reports how many application entries were found for `open <app>`.
 
+## Modes
+
+How much Ghosthand may do is a setting, not a prompt: `agent.mode` in the config, `--mode` on `run` / `listen` / `act`, or `"mode"` when creating an API session.
+
+| Mode | What happens | Real pointer and keyboard |
+|---|---|---|
+| `drive` (default) | Acts like a person, with the real mouse and keyboard. | used |
+| `dry-run` | Plans as usual, shows where it would act (the AI cursor flies there and a ring appears), and every action's result says what *would* have happened. Safety refusals still apply; a confirmation that would be asked is reported instead of asked. | never touched |
+| `guide` | Explains and points: the model gets a `point` tool (ring plus short label) and none of the acting tools. Any click, key or typing that is attempted anyway is refused. | never touched |
+| `background` | Acts only through the numbered accessibility controls (`press_control`, `set_text`, `open_url`); pixel clicks, scrolling and typed keys are refused, so the pointer never moves and nothing is typed into whatever has focus. Needs AT-SPI; without it the session fails with a clear message. | never touched |
+
+The mode is enforced in the executor, so it holds for the CLI, the API, MCP and the desktop app alike, and instant commands obey it too (`scroll down` in dry-run is reported, in guide mode it is refused). Mouse-takeover detection only applies in `drive`, since nothing else uses the pointer.
+
 ## Controls by number (accessibility)
 
 On Linux, Ghosthand reads the **focused application's controls** through AT-SPI (the desktop's accessibility bus) and sends the model a numbered list with every screenshot:
@@ -167,7 +180,7 @@ The model can then call `press_control {n: 2}` or `set_text {n: 3, text: "…"}`
 * **Only the focused app, never secrets.** Just the active window of the focused application is read. Password fields are never listed or opened, only names and roles are read (never field contents), controls under `blackout_regions` or blocked windows are left out, and nothing is read while a blocked window is active.
 * **Always confirmed when it matters.** Pressing a control whose name says it sends, deletes, pays, submits, … (`safety.confirm_control_names`) asks for confirmation even if the model did not flag it, and so does a plain pixel click that lands on such a control. `--yes` or the app's confirm prompt answers it.
 * **Checked before acting.** Right before a press the control is looked up again; if its role, name or place changed, nothing happens and the model is told to look at the new list.
-* **Optional.** Build without it with `--no-default-features` (no D-Bus dependencies); set `agent.a11y = false` to turn it off. Without a reachable bus everything works from screenshots as before. Accessibility is only used for your own `$DISPLAY`, never for a nested or remote one.
+* **Optional.** Build without it with `--no-default-features` (no D-Bus dependencies); set `agent.a11y = false` to turn it off. Without a reachable bus everything works from screenshots as before. The list comes from your session's accessibility bus, which does not know which X server you point `$DISPLAY` at: if that is not your own desktop (a nested or remote X server), set `agent.a11y = false`.
 
 ## How the model sees the screen
 
@@ -232,6 +245,7 @@ instant_commands = true       # "scroll down", "next tab", "open firefox" run wi
 a11y = true                   # give the model a numbered list of the focused app's controls (AT-SPI)
 a11y_max_controls = 120       # most controls listed per screenshot
 latency_log = false           # write per-action timings to a local JSONL file (see `ghosthand replay`)
+mode = "drive"                # drive | dry_run | guide | background (see "Modes")
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]
@@ -269,6 +283,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **Voice is speech-to-text based**, not a native audio model. Spoken replies are a separate text-to-speech step (see below), not native audio output, so there is a short delay between the answer and the voice.
 * The overlay is opaque and 1-bit-shaped (works without a compositor): no translucency, and the AI cursor's outer edge is slightly jagged. The AI cursor glides between actions but doesn't trace the exact path of the real pointer.
+* **`background` is accessibility-only.** There is no way to send synthetic mouse or key events to a window that is not in front on X11 that applications reliably honour, so background mode uses AT-SPI controls and nothing else; apps that do not expose controls cannot be driven in it.
 * **Accessibility controls depend on the app.** GTK and Qt apps expose them by default; Electron and Chromium-based apps (including most editors and browsers) often do not unless accessibility is switched on for them, and some apps expose names but no actions. The list is capped (120 controls, under a second) so a huge web page cannot slow the agent down. Without a list, Ghosthand falls back to screenshots and pixel clicks.
 * Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
 

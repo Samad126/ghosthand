@@ -147,6 +147,15 @@ pub fn action_tools() -> Vec<ToolSpec> {
             &["n", "text"],
         ),
         spec(
+            "point",
+            "Guide mode: show the user a place on screen with a ring and an optional short label. Does not click.",
+            json!({
+                "x": xy["x"], "y": xy["y"],
+                "label": {"type": "string", "description": "Short text next to the ring"},
+            }),
+            &["x", "y"],
+        ),
+        spec(
             "done",
             "Call when the user's task is complete (or impossible), with a short summary.",
             json!({"summary": {"type": "string"}}),
@@ -208,6 +217,7 @@ mod tests {
             ("clipboard_get", json!({})),
             ("clipboard_set", json!({"text":"x"})),
             ("open_url", json!({"url":"https://x.y"})),
+            ("point", json!({"x":5,"y":6,"label":"here"})),
             ("press_control", json!({"n":3})),
             ("set_text", json!({"n":2,"text":"hi"})),
             ("done", json!({"summary":"ok"})),
@@ -218,7 +228,7 @@ mod tests {
             let a = parse_tool_call(n, &args).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert_eq!(a.name(), n);
         }
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 20);
     }
 
     #[test]
