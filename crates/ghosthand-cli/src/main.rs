@@ -1,6 +1,7 @@
 //! `ghosthand` — an open-source, local computer-use agent.
 
 mod act;
+mod bench;
 mod display;
 mod setup;
 
@@ -98,6 +99,23 @@ enum Cmd {
     Controls,
     /// Check what works on this machine.
     Doctor,
+    /// Show the timing table of a latency log (default: the newest run). Turn logging on with
+    /// `agent.latency_log = true` or `--latency-log`.
+    Replay {
+        /// A .jsonl log, or a directory of them
+        path: Option<std::path::PathBuf>,
+    },
+    /// Time capture, downscale and encode on this machine (nothing is clicked or typed).
+    Bench {
+        #[command(flatten)]
+        model: ModelOpts,
+        /// How many times to repeat each step
+        #[arg(long, short = 'n', default_value_t = 20)]
+        iterations: usize,
+        /// Also time one real model request (sends one screenshot to the configured provider)
+        #[arg(long)]
+        roundtrip: bool,
+    },
     /// Stop sessions on a running `ghosthand serve`.
     Stop {
         /// Session id (default: all running sessions)
@@ -178,6 +196,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Cmd::Act { yes, action } => cmd_act(&common, yes, &action),
         Cmd::Windows => cmd_windows(&common),
         Cmd::Controls => cmd_controls(&common),
+        Cmd::Replay { path } => bench::replay(path),
+        Cmd::Bench {
+            model,
+            iterations,
+            roundtrip,
+        } => bench::bench(&common, &model, iterations, roundtrip).await,
         Cmd::Doctor => Ok(if doctor::run(common.config.as_deref()) {
             ExitCode::SUCCESS
         } else {
@@ -281,6 +305,9 @@ async fn cmd_run(common: &CommonOpts, m: &ModelOpts, task: String) -> Result<Exi
     guards.set_active(false);
     if let Some(o) = &screen.x11 {
         o.shutdown();
+    }
+    if cfg.agent.latency_log {
+        eprintln!("timings written; show them with `ghosthand replay`");
     }
     Ok(exit_for(result.state))
 }

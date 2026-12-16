@@ -63,6 +63,9 @@ pub struct ModelOpts {
     /// Do not draw the on-screen overlay
     #[arg(long)]
     pub no_overlay: bool,
+    /// Write per-action timings to a local file (see `ghosthand replay`)
+    #[arg(long)]
+    pub latency_log: bool,
     /// Always ask the model, even for simple requests like "scroll down" or "open firefox"
     #[arg(long)]
     pub no_instant: bool,
@@ -105,6 +108,9 @@ pub fn load_config(common: &CommonOpts, m: &ModelOpts) -> Result<Config> {
     }
     if m.no_overlay {
         cfg.agent.show_overlay = false;
+    }
+    if m.latency_log {
+        cfg.agent.latency_log = true;
     }
     if m.no_instant {
         cfg.agent.instant_commands = false;

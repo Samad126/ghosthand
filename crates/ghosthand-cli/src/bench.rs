@@ -1,0 +1,187 @@
+//! `ghosthand replay` (timing tables from the latency log) and `ghosthand bench` (how fast is
+//! this machine at the parts of the loop that do not need a model).
+
+use crate::setup::*;
+use anyhow::{anyhow, bail, Context, Result};
+use futures::StreamExt;
+use ghosthand_core::config::{Config, ProviderKind};
+use ghosthand_core::executor::Executor;
+use ghosthand_core::model::{ContentBlock, Message, ModelChunk, ModelRequest, Role};
+use ghosthand_core::safety::SafetyPolicy;
+use ghosthand_core::timing;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Print the timing table of a latency log: a file, a directory (its newest log), or by default
+/// the newest log in the state directory.
+pub fn replay(path: Option<PathBuf>) -> Result<ExitCode> {
+    let file = match path {
+        Some(p) if p.is_dir() => timing::latest_log(&p)
+            .with_context(|| format!("no .jsonl latency log in {}", p.display()))?,
+        Some(p) => p,
+        None => {
+            let dir = timing::runs_dir().ok_or_else(|| anyhow!("no state directory"))?;
+            timing::latest_log(&dir).ok_or_else(|| {
+                anyhow!(
+                    "no latency logs in {} (turn them on with `agent.latency_log = true`)",
+                    dir.display()
+                )
+            })?
+        }
+    };
+    let records =
+        timing::read_records(&file).with_context(|| format!("reading {}", file.display()))?;
+    if records.is_empty() {
+        bail!("{} holds no records", file.display());
+    }
+    println!("{}\n", file.display());
+    print!("{}", timing::render_table(&records));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+struct Series(Vec<f64>);
+
+impl Series {
+    fn line(&mut self, name: &str) {
+        self.0.sort_by(|a, b| a.total_cmp(b));
+        let pick = |p: f64| {
+            let rank = ((p / 100.0) * self.0.len() as f64).ceil().max(1.0) as usize;
+            self.0[rank.min(self.0.len()) - 1]
+        };
+        println!(
+            "{name:<28}{:>4} {:>9.1} {:>9.1} {:>9.1}",
+            self.0.len(),
+            pick(50.0),
+            pick(95.0),
+            self.0.last().copied().unwrap_or(0.0)
+        );
+    }
+}
+
+/// Measure capture, downscale and encode (and the controls list when available) `iterations`
+/// times. Nothing is clicked or typed. With `roundtrip`, also send **one real screenshot** to the
+/// configured model and time the answer.
+pub async fn bench(
+    common: &CommonOpts,
+    m: &ModelOpts,
+    iterations: usize,
+    roundtrip: bool,
+) -> Result<ExitCode> {
+    let cfg = load_config(common, m)?;
+    let platform = build_platform(common.platform)?;
+    let ex = Executor::new(
+        platform.clone(),
+        Arc::new(ghosthand_core::overlay::NullOverlay),
+        SafetyPolicy::new(cfg.safety.clone()),
+    );
+    let n = iterations.clamp(1, 1000);
+    println!(
+        "platform {} · {n} iterations (nothing is clicked or typed)\n",
+        platform.name()
+    );
+    println!(
+        "{:<28}{:>4} {:>9} {:>9} {:>9}",
+        "step (ms)", "n", "median", "p95", "max"
+    );
+
+    let (mut capture, mut scale, mut encode, mut total, mut controls) = (
+        Series(vec![]),
+        Series(vec![]),
+        Series(vec![]),
+        Series(vec![]),
+        Series(vec![]),
+    );
+    let mut last_jpeg = None;
+    for _ in 0..n {
+        let t0 = Instant::now();
+        let frame = ex.capture(None).map_err(|e| anyhow!("{e}"))?;
+        let t1 = Instant::now();
+        let shown = frame.downscale(cfg.agent.max_image_side);
+        let t2 = Instant::now();
+        let jpeg = shown
+            .to_jpeg(cfg.agent.jpeg_quality)
+            .map_err(|e| anyhow!("{e}"))?;
+        let t3 = Instant::now();
+        capture.0.push(ms(t1 - t0));
+        scale.0.push(ms(t2 - t1));
+        encode.0.push(ms(t3 - t2));
+        total.0.push(ms(t3 - t0));
+        last_jpeg = Some(jpeg);
+        if ex.platform().a11y_available() {
+            let c0 = Instant::now();
+            if ex.a11y_refresh(cfg.agent.a11y_max_controls).is_ok() {
+                controls.0.push(ms(c0.elapsed()));
+            }
+        }
+    }
+    capture.line("capture + redact");
+    scale.line("downscale");
+    encode.line("jpeg encode");
+    total.line("observe (all three)");
+    if controls.0.is_empty() {
+        println!(
+            "{:<28}    (accessibility controls not available)",
+            "controls list"
+        );
+    } else {
+        controls.line("controls list");
+    }
+
+    if !roundtrip {
+        println!("\nAdd --roundtrip to also time one real model request (it sends one screenshot of your screen to the configured provider).");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cfg.provider.kind == ProviderKind::Mock {
+        println!("\nround trip: skipped (the mock provider has no network)");
+        return Ok(ExitCode::SUCCESS);
+    }
+    model_roundtrip(&cfg, m, last_jpeg.expect("at least one iteration")).await
+}
+
+async fn model_roundtrip(
+    cfg: &Config,
+    m: &ModelOpts,
+    image: ghosthand_core::EncodedImage,
+) -> Result<ExitCode> {
+    let provider = build_model(cfg, m)?;
+    println!(
+        "\nround trip to {} / {} (one screenshot, {} KB)",
+        provider.name(),
+        provider.model(),
+        image.data.len() * 3 / 4 / 1024
+    );
+    let req = ModelRequest {
+        system: Some("Reply with the single word: ok".into()),
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::text("Is anything on this screen?"),
+                ContentBlock::Image { image },
+            ],
+        }],
+        tools: vec![],
+        max_tokens: 16,
+        temperature: None,
+    };
+    let start = Instant::now();
+    let mut stream = provider.stream(req).await.map_err(|e| anyhow!("{e}"))?;
+    let opened = start.elapsed();
+    let mut first = None;
+    while let Some(chunk) = stream.next().await {
+        if let ModelChunk::TextDelta(_) = chunk.map_err(|e| anyhow!("{e}"))? {
+            first.get_or_insert(start.elapsed());
+        }
+    }
+    println!("  transport (stream open)  {:>8.0} ms", ms(opened));
+    if let Some(f) = first {
+        println!("  first text               {:>8.0} ms", ms(f));
+    }
+    println!("  complete                 {:>8.0} ms", ms(start.elapsed()));
+    Ok(ExitCode::SUCCESS)
+}

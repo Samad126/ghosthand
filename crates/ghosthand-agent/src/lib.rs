@@ -28,6 +28,7 @@ use ghosthand_core::monitors::{self, MonitorChoice, MonitorInfo};
 use ghosthand_core::overlay::{NullOverlay, Overlay, OverlayItem};
 use ghosthand_core::platform::Platform;
 use ghosthand_core::safety::SafetyPolicy;
+use ghosthand_core::timing::{self, LatencyLog, LatencyRecord, Timings};
 use ghosthand_core::tools::{action_tools, parse_tool_call, DEFAULT_SYSTEM_PROMPT};
 use ghosthand_core::{Error, Result};
 use session::{Control, Shared};
@@ -138,6 +139,29 @@ impl Agent {
             instant: self.instant.clone(),
             allow_instant: !opts.no_instant,
             a11y_on: false,
+            latency: self
+                .config
+                .agent
+                .latency_log
+                .then(|| match &self.config.agent.latency_log_dir {
+                    Some(d) => {
+                        LatencyLog::create_in(std::path::Path::new(d), &session.id().to_string())
+                    }
+                    None => LatencyLog::create(&session.id().to_string()),
+                })
+                .and_then(|r| match r {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        tracing::warn!("latency log disabled: {e}");
+                        None
+                    }
+                }),
+            session_id: session.id().to_string(),
+            rows: vec![],
+            turn: 0,
+            last_observe_ms: None,
+            transport_ms: None,
+            stream_ready: None,
             task,
         };
         tokio::spawn(runner.run());
@@ -187,6 +211,14 @@ struct Runner {
     allow_instant: bool,
     /// The platform can list controls and the config allows it.
     a11y_on: bool,
+    /// Latency accounting (see `ghosthand_core::timing`).
+    latency: Option<LatencyLog>,
+    session_id: String,
+    rows: Vec<LatencyRecord>,
+    turn: u32,
+    last_observe_ms: Option<u64>,
+    transport_ms: Option<u64>,
+    stream_ready: Option<std::time::Instant>,
     task: String,
 }
 
@@ -225,6 +257,7 @@ impl Runner {
             }
         };
         let _ = self.executor.overlay().clear();
+        self.flush_rows(None, None);
         *self.shared.result.lock().unwrap() = Some(SessionResult {
             state,
             summary,
@@ -312,6 +345,7 @@ impl Runner {
 
     /// Capture, redact, downscale and encode the screen (or a region of it).
     async fn observe(&mut self, region: Option<Rect>) -> Result<(EncodedImage, bool, (u32, u32))> {
+        let observe_started = std::time::Instant::now();
         let max_side = self.cfg.agent.max_image_side;
         let quality = self.cfg.agent.jpeg_quality;
         let grid = self.cfg.agent.grid.then_some(self.cfg.agent.grid_step);
@@ -353,6 +387,9 @@ impl Runner {
                 .as_ref()
                 .is_none_or(|l| l.diff_ratio(&shown) > 0.002);
             self.last_frame = Some(shown);
+        }
+        if whole_view {
+            self.last_observe_ms = Some(observe_started.elapsed().as_millis() as u64);
         }
         if self.emit_frames {
             self.shared.emit(Event::Frame {
@@ -455,6 +492,7 @@ impl Runner {
     }
 
     async fn run_tool(&mut self, id: String, name: String, input: serde_json::Value) -> ToolEnd {
+        let inference_ms = self.stream_ready.map(|t| t.elapsed().as_millis() as u64);
         let action = match parse_tool_call(&name, &input) {
             Ok(a) => a,
             Err(e) => {
@@ -491,6 +529,7 @@ impl Runner {
         });
         self.status(describe(&real_action));
 
+        let dispatch_started = std::time::Instant::now();
         let result = if let Action::Wait { ms } = &real_action {
             // Waiting is done here (not on a worker thread) so a steering message, a stop request
             // or a hardware kill switch can cut it short.
@@ -563,6 +602,13 @@ impl Runner {
             self.blocking(move |ex| ex.execute(&a)).await
         };
 
+        let timings = Timings {
+            observe_ms: self.last_observe_ms,
+            transport_ms: self.transport_ms,
+            inference_ms,
+            dispatch_ms: Some(dispatch_started.elapsed().as_millis() as u64),
+            ..Default::default()
+        };
         let result = result.map(|o| self.localize(&real_action, o));
         match result {
             Ok(outcome) => {
@@ -573,9 +619,11 @@ impl Runner {
                 }
                 self.shared.emit(Event::ActionFinished {
                     index,
-                    action: real_action,
+                    action: real_action.clone(),
                     outcome: outcome.clone(),
+                    timings: Some(timings.clone()),
                 });
+                self.log_row(index, &real_action, timings);
                 let mut content = vec![];
                 match (&outcome.message, &outcome.data) {
                     (_, Some(d)) => content.push(ContentBlock::text(d.to_string())),
@@ -592,15 +640,48 @@ impl Runner {
                 let outcome = ActionOutcome::err(e.to_string());
                 self.shared.emit(Event::ActionFinished {
                     index,
-                    action: real_action,
+                    action: real_action.clone(),
                     outcome,
+                    timings: Some(timings.clone()),
                 });
+                self.log_row(index, &real_action, timings);
                 ToolEnd::Result(tool_result(
                     &id,
                     vec![ContentBlock::text(e.to_string())],
                     true,
                 ))
             }
+        }
+    }
+
+    /// Remember one finished action for the latency log (written at the end of its turn).
+    fn log_row(&mut self, index: u64, action: &Action, timings: Timings) {
+        if self.latency.is_some() {
+            self.rows.push(LatencyRecord {
+                session: self.session_id.clone(),
+                ts_ms: timing::now_ms(),
+                turn: self.turn,
+                index,
+                action: action.name().to_string(),
+                timings,
+            });
+        }
+    }
+
+    /// Close the books on a turn: the batch-level clocks go on every action of the batch, then
+    /// everything pending is written.
+    fn flush_rows(&mut self, app_response_ms: Option<u64>, feedback_ms: Option<u64>) {
+        let turn = self.turn;
+        for r in self.rows.iter_mut().filter(|r| r.turn == turn) {
+            r.timings.app_response_ms = r.timings.app_response_ms.or(app_response_ms);
+            r.timings.feedback_ms = r.timings.feedback_ms.or(feedback_ms);
+        }
+        if let Some(log) = &self.latency {
+            for r in self.rows.drain(..) {
+                log.append(&r);
+            }
+        } else {
+            self.rows.clear();
         }
     }
 
@@ -651,12 +732,19 @@ impl Runner {
             });
             self.status(describe(action));
             let a = action.clone();
+            let started = std::time::Instant::now();
             let res = self.blocking(move |ex| ex.execute(&a)).await;
+            let timings = Timings {
+                dispatch_ms: Some(started.elapsed().as_millis() as u64),
+                ..Default::default()
+            };
+            self.log_row(index, action, timings.clone());
             match res {
                 Ok(outcome) => self.shared.emit(Event::ActionFinished {
                     index,
                     action: action.clone(),
                     outcome,
+                    timings: Some(timings),
                 }),
                 Err(Error::Stopped) => return Some(Ok(Outcome::Stopped("stopped".into()))),
                 Err(e) => {
@@ -664,7 +752,9 @@ impl Runner {
                         index,
                         action: action.clone(),
                         outcome: ActionOutcome::err(e.to_string()),
+                        timings: Some(timings),
                     });
+                    self.flush_rows(None, None);
                     // A refusal is final. Anything else that failed before any effect (an app
                     // that is not installed, say) is passed on to the model.
                     return if i == 0 && !matches!(e, Error::Denied(_)) {
@@ -675,6 +765,7 @@ impl Runner {
                 }
             }
         }
+        self.flush_rows(None, None);
         if let Ok(p) = self.blocking(|ex| ex.platform().cursor_position()).await {
             self.last_cursor = Some(p);
         }
@@ -754,6 +845,10 @@ impl Runner {
                 temperature: None,
             };
             let provider = self.provider.clone();
+            self.turn += 1;
+            self.transport_ms = None;
+            self.stream_ready = None;
+            let request_sent = std::time::Instant::now();
 
             // Connect (cancellable by Stop / steering).
             enum Connect {
@@ -769,7 +864,12 @@ impl Runner {
                 }
             };
             let mut stream = match connected {
-                Connect::Stream(s) => s?,
+                Connect::Stream(s) => {
+                    let s = s?;
+                    self.transport_ms = Some(request_sent.elapsed().as_millis() as u64);
+                    self.stream_ready = Some(std::time::Instant::now());
+                    s
+                }
                 Connect::Ctrl(None) => {
                     self.ctrl_closed = true;
                     continue;
@@ -929,10 +1029,13 @@ impl Runner {
             if had_calls && !fresh_screenshot {
                 let ex = self.executor.clone();
                 let max = self.cfg.agent.settle_max_ms;
+                let settle_started = std::time::Instant::now();
                 let _ = tokio::task::spawn_blocking(move || ex.settle_adaptive(max)).await;
+                let app_response_ms = settle_started.elapsed().as_millis() as u64;
                 if self.executor.stop_flag().load(Ordering::SeqCst) {
                     return Ok(Outcome::Stopped("stopped".into()));
                 }
+                let feedback_started = std::time::Instant::now();
                 let (img, changed, _) = self.observe(None).await?;
                 if changed {
                     user_blocks.push(ContentBlock::text(format!(
@@ -944,6 +1047,12 @@ impl Runner {
                 } else {
                     user_blocks.push(ContentBlock::text("(the screen has not changed)"));
                 }
+                self.flush_rows(
+                    Some(app_response_ms),
+                    Some(feedback_started.elapsed().as_millis() as u64),
+                );
+            } else {
+                self.flush_rows(None, None);
             }
             push_user(&mut history, user_blocks);
         }
