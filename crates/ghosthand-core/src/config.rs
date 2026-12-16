@@ -429,9 +429,16 @@ pub struct VoiceConfig {
     /// Speak the model's commentary sentence by sentence while it streams, not only the answer.
     pub narrate: bool,
     /// Ignore speech that is not addressed to Ghosthand (remarks to other people, thinking aloud),
-    /// judged by the `[decider]`. Off by default: every clear utterance is a request. With it on,
-    /// a request is not started from the first words of a sentence (`--early` is not used).
+    /// judged by the `[decider]`. On by default, so an open microphone can sit through a meeting or
+    /// a phone call: Ghosthand acts when it is called by name, given a clear command or request,
+    /// or spoken to soon after it last did something (`follow_up_secs`). Speech the rules cannot
+    /// place is ignored outside that window. Turn it off and every clear utterance is a request.
+    /// `--early` still starts from the first words, but only when those words are clearly a request.
     pub ignore_unaddressed: bool,
+    /// With `ignore_unaddressed`: after Ghosthand has been working or speaking, how long (seconds)
+    /// ordinary follow-ups ("now the second one", "make it bigger") count as meant for it without
+    /// calling it by name.
+    pub follow_up_secs: u32,
     /// Names that always mean "this is for you".
     pub wake_words: Vec<String>,
     /// Extra single words or phrases that stop the running task (besides "stop", "cancel", …).
@@ -474,7 +481,8 @@ impl Default for VoiceConfig {
             barge_in_factor: 2.5,
             echo_overlap: 0.6,
             narrate: false,
-            ignore_unaddressed: false,
+            ignore_unaddressed: true,
+            follow_up_secs: 20,
             wake_words: vec!["ghosthand".into()],
             hotkey: None,
             approve_words: vec![],

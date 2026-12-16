@@ -8,7 +8,7 @@ use ghosthand_core::audio::{
 };
 use ghosthand_core::config::{BargeIn, VoiceConfig};
 use ghosthand_core::confirm::ConfirmBroker;
-use ghosthand_core::decide::{Decider, HeuristicDecider};
+use ghosthand_core::decide::{Answer, Decider, HeuristicDecider};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -157,12 +157,18 @@ impl VoiceController {
         let partial_every = (self.cfg.partial_interval_ms as usize * 16).max(1); // samples at 16 kHz
         let mut audio_open = true;
         let mut pending_jobs = 0usize;
+        // The last moment Ghosthand was working or talking: speech soon after is a follow-up.
+        let mut last_active: Option<std::time::Instant> = None;
+        let follow_up = std::time::Duration::from_secs(u64::from(self.cfg.follow_up_secs));
 
         loop {
             if !audio_open && pending_jobs == 0 {
                 break;
             }
             let playing = self.speaker.as_ref().is_some_and(|s| s.is_speaking());
+            if playing || session.as_ref().is_some_and(|s| !s.state().is_terminal()) {
+                last_active = Some(std::time::Instant::now());
+            }
             tokio::select! {
                 chunk = audio.recv(), if audio_open => match chunk {
                     None => audio_open = false,
@@ -226,8 +232,13 @@ impl VoiceController {
                             }
                             emit(VoiceEvent::Partial(text.clone()));
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
+                            // With filtering on, only first words that are clearly a request (called
+                            // by name, a command, "can you ...") may start a task early.
+                            let sure = !self.cfg.ignore_unaddressed
+                                || HeuristicDecider::new(self.cfg.wake_words.clone()).judge(&text)
+                                    == Answer::Yes;
                             if self.start_while_speaking
-                                && !self.cfg.ignore_unaddressed
+                                && sure
                                 && idle
                                 && early_text.is_none() && text.split_whitespace().count() >= 3 {
                                 // A partial transcript may be the start of a longer request: never an instant command.
@@ -236,6 +247,7 @@ impl VoiceController {
                                 self.started(&s);
                                 emit(VoiceEvent::SessionStarted { id: s.id(), early: true });
                                 early_text = Some(text);
+                                last_active = Some(std::time::Instant::now());
                                 session = Some(s);
                             }
                         }
@@ -277,15 +289,24 @@ impl VoiceController {
                             if command.is_some() {
                                 continue; // a bare command with nothing running is not a task
                             }
-                            if self.cfg.ignore_unaddressed {
+                            // A task already started from these words was judged a request then.
+                            if self.cfg.ignore_unaddressed && early_text.is_none() {
                                 let decider: Arc<dyn Decider> = self.decider.clone().unwrap_or_else(|| {
                                     Arc::new(HeuristicDecider::new(self.cfg.wake_words.clone()))
                                 });
-                                if !decider.addressed_to_me(&text).await.is_addressed() {
+                                let in_conversation = last_active.is_some_and(|t| t.elapsed() < follow_up);
+                                let act = match decider.addressed_to_me(&text).await {
+                                    Answer::Yes => true,
+                                    Answer::No => false,
+                                    // Cannot tell: a follow-up to what we just did, or background talk.
+                                    Answer::Unsure => in_conversation,
+                                };
+                                if !act {
                                     emit(VoiceEvent::Ignored(text));
                                     continue;
                                 }
                             }
+                            last_active = Some(std::time::Instant::now());
                             match (live, early_text.take()) {
                                 (Some(s), Some(early)) => {
                                     if early.trim() != text.trim() {

@@ -830,6 +830,14 @@ impl App {
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Local, "Built-in (local model)");
                         });
                 });
+                field(
+                    ui,
+                    "Only act when addressed",
+                    Some("Ignores talk to other people. Say “ghosthand …” or give a clear command"),
+                    |ui| {
+                        ui.checkbox(&mut self.cfg.voice.ignore_unaddressed, "");
+                    },
+                );
                 field(ui, "Start on first words", Some("Before you finish"), |ui| {
                     ui.checkbox(&mut self.early_voice, "");
                 });

@@ -853,11 +853,27 @@ async fn background_talk_is_ignored_and_requests_are_not() {
     assert!(s.is_some(), "{ev:?}");
     assert!(!ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))));
 
-    // Off by default: the same remark starts a task, exactly as before.
+    // Switched off, the same remark starts a task, as it always did.
     let (ag, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
     let (stt, audio) = one_utterance("yeah I told him about it yesterday");
-    let (s, _) = run(VoiceController::new(ag, stt, VoiceConfig::default()), audio).await;
+    let off = VoiceConfig {
+        ignore_unaddressed: false,
+        ..Default::default()
+    };
+    let (s, _) = run(VoiceController::new(ag, stt, off), audio).await;
     assert!(s.is_some());
+
+    // On by default, and speech the rules cannot place is ignored with no conversation going.
+    assert!(VoiceConfig::default().ignore_unaddressed);
+    let (ag, provider) = agent(vec![]);
+    let (stt, audio) = one_utterance("that dog looks hungry");
+    let (s, ev) = run(VoiceController::new(ag, stt, VoiceConfig::default()), audio).await;
+    assert!(s.is_none(), "{ev:?}");
+    assert!(
+        ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))),
+        "{ev:?}"
+    );
+    assert!(provider.requests().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -880,6 +896,27 @@ async fn stopping_still_works_when_unaddressed_speech_is_filtered() {
         "{ev:?}"
     );
     assert_eq!(s.unwrap().wait().await.state, SessionState::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follow_up_while_working_is_heard_even_if_the_rules_cannot_place_it() {
+    let (ag, _) = agent(vec![turn(vec![("wait", json!({"ms": 10000}))], "")]);
+    let stt = Arc::new(MockStt::by_duration(vec![
+        (0, "search for something slow"),
+        (2200, "that dog looks hungry"),
+    ]));
+    let mut audio = silence(300);
+    audio.extend(tone(700));
+    audio.extend(silence(1000));
+    audio.extend(tone(2000));
+    audio.extend(silence(1000));
+    let (s, ev) = run(VoiceController::new(ag, stt, listening_cfg()), audio).await;
+    assert!(ev.contains(&VoiceEvent::Steered), "{ev:?}");
+    assert!(
+        !ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))),
+        "{ev:?}"
+    );
+    s.unwrap().stop("test over");
 }
 
 fn answer_turn(addressed: &str) -> Turn {

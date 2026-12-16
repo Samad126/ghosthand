@@ -477,6 +477,7 @@ impl Engine {
                     VoiceEvent::Partial(t) => format!("… {t}"),
                     VoiceEvent::Transcript(t) => format!("“{t}”"),
                     VoiceEvent::Command(c) => format!("command: {c:?}").to_lowercase(),
+                    VoiceEvent::Ignored(t) => format!("not for me, ignored: {t}"),
                     VoiceEvent::Answered(a) => {
                         format!("answered: {}", if a { "allowed" } else { "refused" })
                     }

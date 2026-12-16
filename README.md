@@ -322,12 +322,12 @@ It is used in two small ways: the **first** screenshot of a task reuses the samp
 
 ## Ignoring background talk
 
-By default every clear utterance is a request. With `voice.ignore_unaddressed = true`, speech that is not meant for Ghosthand (remarks to other people, thinking aloud) is dropped and shown as `(not for me, ignored: …)`. The judge is the `[decider]`:
+By default Ghosthand only acts on speech meant for it, so the microphone can stay open while you talk to other people or think aloud. Speech that is not for it is dropped and shown as `(not for me, ignored: …)`; the desktop app has an **Only act when addressed** switch under Settings > Voice, and `voice.ignore_unaddressed = false` turns the filter off (every clear utterance is then a request). The judge is the `[decider]`:
 
-* `heuristic` (default): offline rules, instant. Calling it by name (`voice.wake_words`, default `ghosthand`), a command it understands, a request opener ("can you…", "please…") or a leading action verb means yes; chatter ("yeah I told him…", "hmm okay") means no; anything else is *unsure* and is **acted on**, because ignoring a real request is worse than answering a stray remark.
+* `heuristic` (default): offline rules, instant. Calling it by name (`voice.wake_words`, default `ghosthand`; "ghost hand" as two words counts too), a command it understands, a request opener ("can you…", "please…") or a leading action verb means yes; chatter ("yeah I told him…", "hmm okay") means no; anything else is *unsure*. Unsure speech is acted on only during a conversation: while Ghosthand is working or speaking, and for `voice.follow_up_secs` (20) afterwards, so "now the second one" works as a follow-up but a remark about the dog in the next room, a minute later, does not. `--early` still starts a task from the first words when those words are clearly a request.
 * `provider`: asks a model (`decider.model`, ideally a small fast one, through the same provider settings) to call an `answer` tool with a hard `decider.timeout_ms` (800). On a timeout, an error or an unreadable answer it falls back to the rules, so it can never stall the voice loop for longer than the timeout. Only the text of the speech is sent, never a screenshot.
 
-"stop", "pause" and your cancel words are always handled first, so they work whether or not filtering is on. With filtering on, `--early` does not start a task from the first words of a sentence.
+"stop", "pause" and your cancel words are always handled first, so they work whether or not filtering is on. 
 
 ## Latency log, `replay` and `bench`
 
@@ -404,7 +404,8 @@ blackout_regions = []
 
 [voice]
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
-ignore_unaddressed = false    # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
+ignore_unaddressed = true     # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
+follow_up_secs = 20           # how long after it last worked or spoke that unclear speech counts as a follow-up
 local_fallback = true         # no STT key: use a Whisper server found on 127.0.0.1
 # hotkey = "ctrl+alt+v"       # global shortcut that turns the microphone on and off (default: none)
 # approve_words = ["tamam"]   # extra words that mean yes to "Allow?"  (deny_words: extra no)
