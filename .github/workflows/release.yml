@@ -52,7 +52,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p ghosthand-cli -p ghosthand-ui
       - name: Install WiX
-        run: dotnet tool install --global wix
+        run: dotnet tool install --global wix --version 5.0.2
       - name: Installers
         shell: bash
         run: |
@@ -81,7 +81,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
