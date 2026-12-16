@@ -21,7 +21,12 @@ mod x11;
 #[cfg(target_os = "linux")]
 pub use x11::{screen_size, Surface};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+pub use win32::{screen_size, Surface};
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod unsupported;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use unsupported::{screen_size, Surface};

@@ -55,7 +55,8 @@ fn werr(e: impl std::fmt::Display) -> Error {
 }
 
 /// The virtual screen: origin (may be negative) and size, in physical pixels.
-fn virtual_screen() -> (i32, i32, u32, u32) {
+pub fn virtual_screen() -> (i32, i32, u32, u32) {
+    ensure_dpi_aware();
     unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -64,6 +65,15 @@ fn virtual_screen() -> (i32, i32, u32, u32) {
             GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as u32,
         )
     }
+}
+
+/// Make this process per-monitor DPI aware, once, so Win32 reports physical pixels everywhere.
+/// (It fails harmlessly when the process is already aware, for example through its manifest.)
+pub fn ensure_dpi_aware() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    });
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -84,11 +94,7 @@ pub struct WindowsPlatform {
 
 impl WindowsPlatform {
     pub fn connect() -> Result<Self> {
-        // Per-monitor v2: Win32 then reports physical pixels everywhere. It fails harmlessly when
-        // the process is already DPI aware (for example through its manifest).
-        unsafe {
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
+        ensure_dpi_aware();
         let (_, _, w, h) = virtual_screen();
         if w == 0 || h == 0 {
             return Err(Error::Unsupported(
@@ -763,6 +769,13 @@ pub fn count_shortcuts() -> usize {
         collect_shortcuts(&d, 0, &mut v);
     }
     v.len()
+}
+
+/// The monitors right now, for the overlay (re-read each time so docking is picked up).
+pub fn monitors_now() -> Vec<MonitorInfo> {
+    WindowsPlatform::connect()
+        .and_then(|p| p.monitors())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

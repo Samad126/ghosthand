@@ -2,6 +2,7 @@
 //! private D-Bus session with its own AT-SPI bus, and a `zenity` question whose buttons are
 //! labelled "Send" and "Cancel". Skipped unless Xephyr, dbus-run-session, at-spi-bus-launcher and
 //! zenity are installed and the binary was built with the `atspi` feature.
+#![cfg(target_os = "linux")]
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
