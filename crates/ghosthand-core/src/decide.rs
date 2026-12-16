@@ -168,8 +168,12 @@ impl HeuristicDecider {
             return Answer::No;
         }
         let joined = words.join(" ");
-        // Called by name.
-        if self.wake_words.iter().any(|w| words.iter().any(|x| x == w)) {
+        // Called by name. Speech recognizers split a made-up name ("ghost hand"), so two
+        // neighbouring words that spell it together count as well.
+        if self.wake_words.iter().any(|w| {
+            words.iter().any(|x| x == w)
+                || words.windows(2).any(|p| format!("{}{}", p[0], p[1]) == *w)
+        }) {
             return Answer::Yes;
         }
         // A command the grammar understands, or a stop/pause/resume word.
@@ -313,6 +317,7 @@ mod tests {
         for yes in [
             "open the browser and search for flights",
             "Ghosthand what is on my screen",
+            "hey ghost hand are you there",
             "hey ghosthand",
             "please scroll down a bit",
             "can you close this window",
