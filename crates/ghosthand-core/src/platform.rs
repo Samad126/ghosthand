@@ -54,4 +54,13 @@ pub trait Platform: Send + Sync {
     fn clipboard_set(&self, text: &str) -> Result<()>;
 
     fn open_url(&self, url: &str) -> Result<()>;
+
+    /// Start an installed application by (display or file) name. The name has already passed the
+    /// safety policy; backends must never hand it to a shell.
+    fn launch_app(&self, name: &str) -> Result<()> {
+        Err(crate::error::Error::Unsupported(format!(
+            "launching '{name}' is not supported by the {} backend",
+            self.name()
+        )))
+    }
 }

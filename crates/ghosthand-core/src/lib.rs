@@ -9,6 +9,7 @@ pub mod event;
 pub mod executor;
 pub mod frame;
 pub mod geometry;
+pub mod grammar;
 pub mod mock;
 pub mod model;
 pub mod monitors;

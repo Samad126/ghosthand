@@ -82,6 +82,10 @@ pub enum Action {
     OpenUrl {
         url: String,
     },
+    /// Start an installed application by name (matched against desktop entries; never a shell).
+    Launch {
+        name: String,
+    },
     /// Draw something on the overlay.
     Annotate {
         item: OverlayItem,
@@ -114,6 +118,7 @@ impl Action {
             Action::ClipboardGet => "clipboard_get",
             Action::ClipboardSet { .. } => "clipboard_set",
             Action::OpenUrl { .. } => "open_url",
+            Action::Launch { .. } => "launch",
             Action::Annotate { .. } => "annotate",
             Action::ClearOverlay => "clear_overlay",
             Action::Done { .. } => "done",

@@ -100,6 +100,17 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 ),
                 Err(e) => r.add(Level::Warn, "monitors", e.to_string()),
             }
+            let apps =
+                ghosthand_platform::apps::count_entries(&ghosthand_platform::apps::data_dirs());
+            r.add(
+                if apps > 0 { Level::Ok } else { Level::Warn },
+                "open <app> commands",
+                if apps > 0 {
+                    format!("{apps} desktop entries found (\"open firefox\" launches without the model)")
+                } else {
+                    "no .desktop entries found; \"open <app>\" will be left to the model".to_string()
+                },
+            );
             match p.list_windows() {
                 Ok(w) if !w.is_empty() => r.add(
                     Level::Ok,
