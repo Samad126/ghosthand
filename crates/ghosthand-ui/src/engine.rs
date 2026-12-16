@@ -53,7 +53,9 @@ pub struct Engine {
     pub shared: Arc<Mutex<Shared>>,
     ctx: eframe::egui::Context,
     current: Arc<Mutex<Option<Session>>>,
-    overlay: Mutex<Option<Arc<X11Overlay>>>,
+    overlay: Arc<Mutex<Option<Arc<X11Overlay>>>>,
+    /// Risky actions wait here for Allow / Deny (the bar, the window or a spoken yes / no).
+    confirms: Arc<ghosthand_core::confirm::ConfirmBroker>,
     kill: Mutex<Option<KillSwitch>>,
     voice: Mutex<Option<VoiceRun>>,
 }
@@ -82,15 +84,40 @@ impl Engine {
             })
             .ok()
         };
+        let overlay: Arc<Mutex<Option<Arc<X11Overlay>>>> = Arc::new(Mutex::new(None));
+        let confirms = Arc::new(ghosthand_core::confirm::ConfirmBroker::new(
+            std::time::Duration::from_secs(60),
+        ));
+        {
+            // Show the question on the bar and wake the window; both buttons answer the same one.
+            let (ov, c) = (overlay.clone(), ctx.clone());
+            confirms.on_change(move |p| {
+                if let Some(o) = ov.lock().unwrap().as_ref() {
+                    o.set_confirm(p.map(|q| q.prompt()));
+                }
+                c.request_repaint();
+            });
+        }
         Self {
             rt,
             shared: Arc::new(Mutex::new(Shared::default())),
             ctx,
             current,
-            overlay: Mutex::new(None),
+            overlay,
+            confirms,
             kill: Mutex::new(kill),
             voice: Mutex::new(None),
         }
+    }
+
+    /// The question waiting for Allow / Deny, if any.
+    pub fn pending_confirm(&self) -> Option<ghosthand_core::confirm::PendingConfirm> {
+        self.confirms.pending()
+    }
+
+    /// Answer the waiting question (the buttons in the window).
+    pub fn answer_confirm(&self, allow: bool) {
+        self.confirms.resolve(allow);
     }
 
     pub fn has_keyboard_kill_switch(&self) -> bool {
@@ -119,6 +146,10 @@ impl Engine {
                         if let Some(s) = c.lock().unwrap().as_ref() {
                             s.stop("stopped with the Stop button");
                         }
+                    });
+                    let b = self.confirms.clone();
+                    o.on_confirm(move |allow| {
+                        b.resolve(allow);
                     });
                     *g = Some(o);
                 }
@@ -164,6 +195,11 @@ impl Engine {
         let mut agent = Agent::new(platform.clone(), provider, cfg).with_overlay(overlay);
         if s.auto_approve {
             agent = agent.with_confirmer(Arc::new(AutoConfirm));
+        } else {
+            self.confirms.set_timeout(std::time::Duration::from_secs(
+                s.config.agent.confirm_timeout_s.max(1),
+            ));
+            agent = agent.with_confirmer(self.confirms.clone());
         }
         Ok((agent, platform))
     }
@@ -353,6 +389,7 @@ impl Engine {
         if let Some(sp) = speaker {
             controller = controller.with_speaker(sp);
         }
+        controller = controller.with_confirms(self.confirms.clone());
         let (etx, mut erx) = mpsc::unbounded_channel();
         let shared = self.shared.clone();
         let ctx = self.ctx.clone();
@@ -372,6 +409,9 @@ impl Engine {
                     VoiceEvent::Partial(t) => format!("… {t}"),
                     VoiceEvent::Transcript(t) => format!("“{t}”"),
                     VoiceEvent::Command(c) => format!("command: {c:?}").to_lowercase(),
+                    VoiceEvent::Answered(a) => {
+                        format!("answered: {}", if a { "allowed" } else { "refused" })
+                    }
                     VoiceEvent::Error(e) => format!("voice error: {e}"),
                     _ => continue,
                 };

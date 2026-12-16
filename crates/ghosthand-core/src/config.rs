@@ -219,6 +219,8 @@ pub struct AgentConfig {
     pub keep_images: usize,
     /// Longest wait for the screen to stop changing after an action (0 = fixed pause only).
     pub settle_max_ms: u64,
+    /// How long a question ("Allow?") waits for an answer before it counts as no, in seconds.
+    pub confirm_timeout_s: u64,
     /// Run simple requests ("scroll down", "next tab", "open firefox") without calling the model.
     pub instant_commands: bool,
     /// Give the model a numbered list of the focused app's controls (when the platform can).
@@ -252,6 +254,7 @@ impl Default for AgentConfig {
             grid_step: 100,
             keep_images: 2,
             settle_max_ms: 1500,
+            confirm_timeout_s: 60,
             instant_commands: true,
             a11y: true,
             a11y_max_controls: 120,
@@ -433,6 +436,10 @@ pub struct VoiceConfig {
     pub wake_words: Vec<String>,
     /// Extra single words or phrases that stop the running task (besides "stop", "cancel", …).
     pub cancel_words: Vec<String>,
+    /// Extra words that mean "yes" when Ghosthand asks "Allow?" (besides yes, ok, allow, bəli, …).
+    pub approve_words: Vec<String>,
+    /// Extra words that mean "no" to that question (besides no, deny, yox, xeyr, …).
+    pub deny_words: Vec<String>,
 }
 
 impl Default for VoiceConfig {
@@ -465,6 +472,8 @@ impl Default for VoiceConfig {
             narrate: false,
             ignore_unaddressed: false,
             wake_words: vec!["ghosthand".into()],
+            approve_words: vec![],
+            deny_words: vec![],
             cancel_words: [
                 "halt",
                 "stopp",
@@ -695,6 +704,20 @@ mod tests {
         let t = c.to_toml().unwrap();
         assert!(!t.contains("sk-secret"));
         assert!(Config::from_toml(&t).is_ok());
+    }
+
+    #[test]
+    fn confirmation_settings_have_safe_defaults_and_parse() {
+        let d = Config::default();
+        assert_eq!(d.agent.confirm_timeout_s, 60);
+        assert!(d.voice.approve_words.is_empty() && d.voice.deny_words.is_empty());
+        let c = Config::from_toml(
+            "[agent]\nconfirm_timeout_s = 5\n[voice]\napprove_words = [\"tamam\"]\ndeny_words = [\"dayan\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.agent.confirm_timeout_s, 5);
+        assert_eq!(c.voice.approve_words, ["tamam"]);
+        assert_eq!(c.voice.deny_words, ["dayan"]);
     }
 
     #[test]

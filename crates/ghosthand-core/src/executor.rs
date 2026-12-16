@@ -18,6 +18,13 @@ use std::time::{Duration, Instant};
 /// Decides what to do when the policy asks for confirmation.
 pub trait Confirmer: Send + Sync {
     fn confirm(&self, action: &Action, reason: &str) -> bool;
+
+    /// Like [`confirm`](Confirmer::confirm), but a confirmer that waits for a person should give
+    /// up (answer no) as soon as `stop` is set, so stopping a session never leaves it stuck on a
+    /// question. The default ignores the flag.
+    fn confirm_until(&self, action: &Action, reason: &str, _stop: &AtomicBool) -> bool {
+        self.confirm(action, reason)
+    }
 }
 
 /// Refuses everything that needs confirmation (safe default for headless use).
@@ -395,7 +402,7 @@ impl Executor {
         if !dry_run {
             for v in &verdicts {
                 if let Verdict::Confirm(r) = v {
-                    if !self.confirmer.confirm(action, r) {
+                    if !self.confirmer.confirm_until(action, r, &self.stop) {
                         return Err(Error::Denied(format!("not confirmed: {r}")));
                     }
                 }

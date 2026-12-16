@@ -142,7 +142,7 @@ ghosthand autostart status | disable
 How it stays single and private: `up` holds an exclusive lock on `$XDG_RUNTIME_DIR/ghosthand/instance.lock` for as long as it lives. The operating system releases the lock however the process ends, so a crash can never leave a stale "already running". The address and bearer token are published in `state.json` in that directory (mode 0700, file 0600, owned by you), which is how `status`, `stop` and `down` find it. The API is the same loopback-only, token-protected, `Host`-checked one as `serve`.
 
 * **No tray icon.** The control surface is the overlay top bar and these commands; a tray icon would need a D-Bus StatusNotifier dependency, which was left out on purpose.
-* **Confirmations.** A background instance has no terminal to ask on, so actions that need confirmation (sending, deleting, a risky typed command) are **refused** unless you pass `--yes`, which approves *everything* and is not recommended for an instance that listens all day.
+* **Confirmations.** A risky action asks on the top bar (see "Asking before risky actions" under the safety model): say yes or no, or press Allow / Deny. Nobody answering counts as no. `--yes` approves *everything* without asking and is not recommended for an instance that listens all day.
 * Start-at-login uses the XDG autostart entry (`~/.config/autostart/ghosthand.desktop`), honoured by GNOME, KDE, Xfce, Cinnamon and most session managers; it is removed again by `autostart disable`.
 * Requires Rust 1.89 to build (the standard library's file locking is what makes the single-instance lock possible without extra dependencies or `unsafe`).
 
@@ -262,7 +262,7 @@ Controls in the focused app (use press_control or set_text with the number; …)
 The model can then call `press_control {n: 2}` or `set_text {n: 3, text: "…"}` instead of guessing pixels: no near misses, and no need for the screen to be readable. `ghosthand controls` prints the list the model would get, and `ghosthand doctor` says whether the bus is reachable.
 
 * **Only the focused app, never secrets.** Just the active window of the focused application is read. Password fields are never listed or opened, only names and roles are read (never field contents), controls under `blackout_regions` or blocked windows are left out, and nothing is read while a blocked window is active.
-* **Always confirmed when it matters.** Pressing a control whose name says it sends, deletes, pays, submits, … (`safety.confirm_control_names`) asks for confirmation even if the model did not flag it, and so does a plain pixel click that lands on such a control. `--yes` or the app's confirm prompt answers it.
+* **Always confirmed when it matters.** Pressing a control whose name says it sends, deletes, pays, submits, … (`safety.confirm_control_names`) asks for confirmation even if the model did not flag it, and so does a plain pixel click that lands on such a control. It is asked as described under "Asking before risky actions"; `--yes` answers it for you.
 * **Checked before acting.** Right before a press the control is looked up again; if its role, name or place changed, nothing happens and the model is told to look at the new list.
 * **Optional.** Build without it with `--no-default-features` (no D-Bus dependencies); set `agent.a11y = false` to turn it off. Without a reachable bus everything works from screenshots as before. The list comes from your session's accessibility bus, which does not know which X server you point `$DISPLAY` at: if that is not your own desktop (a nested or remote X server), set `agent.a11y = false`.
 
@@ -318,6 +318,7 @@ This software drives your real keyboard and mouse. The defaults are conservative
 * **Mouse takeover**: if you move the mouse during a run, the agent stops.
 * **Rate cap** per speed profile, plus an optional lower cap (`safety.max_clicks_per_minute`).
 * **Denied key combos** (Ctrl+Alt+Delete, Ctrl+Alt+F1–F7, …), **URL scheme allow-list** (`http`/`https`), and **confirmation** before typing destructive-looking shell commands (`rm -rf`, `sudo`, `curl | sh`, …).
+* **Asking before risky actions.** Sending, deleting, paying, submitting and destructive-looking typed commands never run on their own. Ghosthand shows the question on the top bar (amber edge, **Allow** and **Deny** buttons) and, in the desktop app, in the Run page too. You can answer with a button or by voice: a whole utterance of "yes", "ok", "allow", "go ahead", "bəli", "hə" allows it; "no", "nope", "deny", "don't", "yox", "xeyr" refuses it (`voice.approve_words` / `voice.deny_words` add more; a word in both lists means no). Only a whole utterance counts, and only while a question is waiting, so "yes please open the browser" is an ordinary request and a stray "yes" does nothing. **No answer within `agent.confirm_timeout_s` (60) seconds, or Stop, counts as no**, and the model is told "not confirmed". Several questions are asked one at a time, oldest first. This works in the desktop app, `listen`, and `up`; a typed `ghosthand run` asks `Allow? [y/N]` in the terminal as before, and `--yes` (or "Approve risky actions" in the app) skips asking and approves everything. A spoken yes can be a mishearing, so for anything you would hate to lose, press the button or keep `--yes` off and watch the bar.
 * **Privacy**: `safety.blackout_regions` and `safety.blocked_window_titles` are painted black **before** a frame leaves the machine, and input is refused while a blocked window is active. Frames and audio are never written to disk.
 * **API hardening**: bearer token (constant-time compare), loopback-only by default, `Host` header allow-list against DNS rebinding, refusal to bind a non-loopback address without a fixed token, API keys never serialised back out.
 
@@ -340,6 +341,7 @@ grid = true                   # faint labelled coordinate grid on screenshots (h
 grid_step = 100               # grid spacing, in screenshot pixels
 keep_images = 2               # newest screenshots kept in the conversation
 settle_max_ms = 1500          # wait at most this long for the screen to stop changing (0 = fixed pause)
+confirm_timeout_s = 60        # a risky action waits this long for Allow / Deny; no answer = no
 instant_commands = true       # "scroll down", "next tab", "open firefox" run without calling the model
 a11y = true                   # give the model a numbered list of the focused app's controls (AT-SPI)
 a11y_max_controls = 120       # most controls listed per screenshot
@@ -360,6 +362,7 @@ blackout_regions = []
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
 ignore_unaddressed = false    # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
 local_fallback = true         # no STT key: use a Whisper server found on 127.0.0.1
+# approve_words = ["tamam"]   # extra words that mean yes to "Allow?"  (deny_words: extra no)
 
 [decider]
 kind = "heuristic"            # heuristic (offline rules) | provider (ask a small, fast model)

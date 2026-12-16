@@ -24,10 +24,22 @@ const MUTED: Color = Color(141, 146, 152, 255);
 const BONE: Color = Color(227, 223, 211, 255);
 const STOP: Color = Color(224, 93, 79, 255);
 const INK: Color = Color(26, 14, 12, 255);
+const AMBER: Color = Color(210, 168, 92, 255);
+const RAISED: Color = Color(52, 56, 62, 255);
 
 /// Where the Stop button sits inside the bar window.
 pub fn stop_rect() -> Rect {
     Rect::new(W as i32 - 98, 9, 84, 30)
+}
+
+/// The Allow button, shown while a question is pending (where Stop normally is).
+pub fn allow_rect() -> Rect {
+    Rect::new(W as i32 - 98, 9, 84, 30)
+}
+
+/// The Deny button, left of Allow.
+pub fn deny_rect() -> Rect {
+    Rect::new(W as i32 - 98 - 92, 9, 84, 30)
 }
 
 /// Where the bar window sits on a screen of the given width.
@@ -71,12 +83,35 @@ pub struct BarState {
     pub text: String,
     pub listening: bool,
     pub stop: bool,
+    /// A question waiting for Allow / Deny. It replaces the text and the Stop button.
+    pub prompt: Option<String>,
 }
 
 impl BarState {
     pub fn visible(&self) -> bool {
-        !self.text.is_empty() || self.listening
+        !self.text.is_empty() || self.listening || self.prompt.is_some()
     }
+}
+
+fn button(pm: &mut Pixmap, r: Rect, fill: Color, label: &str, ink: Color) {
+    if let Some(p) = rrect(r.x as f32, r.y as f32, r.width as f32, r.height as f32, 7.0) {
+        pm.fill_path(
+            &p,
+            &paint(fill),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    let tw = font::measure(label, 14.0);
+    font::draw(
+        pm,
+        r.x as f32 + (r.width as f32 - tw) / 2.0,
+        r.y as f32 + r.height as f32 / 2.0,
+        14.0,
+        label,
+        ink,
+    );
 }
 
 /// `pulse` in 0..1 animates the mic ring while listening.
@@ -93,9 +128,9 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
         );
         pm.stroke_path(
             &p,
-            &paint(EDGE),
+            &paint(if s.prompt.is_some() { AMBER } else { EDGE }),
             &Stroke {
-                width: 1.0,
+                width: if s.prompt.is_some() { 2.0 } else { 1.0 },
                 ..Default::default()
             },
             Transform::identity(),
@@ -142,9 +177,17 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
             );
         }
     }
-    let right = if s.stop { w - 112.0 } else { w - 26.0 };
+    let right = if s.prompt.is_some() {
+        w - 204.0
+    } else if s.stop {
+        w - 112.0
+    } else {
+        w - 26.0
+    };
     let max_w = right - 50.0;
-    let (text, color) = if s.text.is_empty() {
+    let (text, color) = if let Some(q) = &s.prompt {
+        (q.clone(), TEXT)
+    } else if s.text.is_empty() {
         ("Listening…".to_string(), MUTED)
     } else {
         (s.text.clone(), TEXT)
@@ -157,7 +200,10 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
         &font::fit(&text, 15.0, max_w),
         color,
     );
-    if s.stop {
+    if s.prompt.is_some() {
+        button(&mut pm, deny_rect(), RAISED, "Deny", TEXT);
+        button(&mut pm, allow_rect(), BONE, "Allow", INK);
+    } else if s.stop {
         let r = stop_rect();
         if let Some(p) = rrect(r.x as f32, r.y as f32, r.width as f32, r.height as f32, 7.0) {
             pm.fill_path(
@@ -182,11 +228,15 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
 }
 
 type StopCallback = Box<dyn Fn() + Send + Sync>;
+/// Called with `true` for Allow and `false` for Deny.
+type ConfirmCallback = Box<dyn Fn(bool) + Send + Sync>;
 
 enum Cmd {
     Text(String),
     Listening(bool),
     Stop(bool),
+    /// Ask this question with Allow / Deny buttons (`None` takes it away).
+    Prompt(Option<String>),
     /// Put the bar on this monitor (`None` = follow the mouse pointer).
     Place(Option<Rect>),
     Quit,
@@ -198,13 +248,17 @@ pub struct TopBar {
 }
 
 impl TopBar {
-    pub fn start(display: Option<&str>, on_stop: Arc<Mutex<Option<StopCallback>>>) -> Result<Self> {
+    pub fn start(
+        display: Option<&str>,
+        on_stop: Arc<Mutex<Option<StopCallback>>>,
+        on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+    ) -> Result<Self> {
         let surf = Surface::new(display, W, H, EventMask::BUTTON_PRESS | EventMask::EXPOSURE)?;
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ghosthand-top-bar".into())
             .spawn(move || {
-                if let Err(e) = run(surf, rx, on_stop) {
+                if let Err(e) = run(surf, rx, on_stop, on_confirm) {
                     tracing::error!("top bar stopped: {e}");
                 }
             })
@@ -231,6 +285,11 @@ impl TopBar {
     pub fn set_stop_visible(&self, on: bool) {
         let _ = self.tx.send(Cmd::Stop(on));
     }
+
+    /// Show (or clear) a question with Allow / Deny buttons.
+    pub fn set_prompt(&self, q: Option<String>) {
+        let _ = self.tx.send(Cmd::Prompt(q));
+    }
 }
 
 impl Drop for TopBar {
@@ -246,6 +305,7 @@ fn run(
     mut surf: Surface,
     rx: mpsc::Receiver<Cmd>,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
+    on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
 ) -> Result<()> {
     let mut st = BarState::default();
     let mut placed: Option<Rect> = None;
@@ -271,6 +331,7 @@ fn run(
                         Cmd::Text(t) => st.text = t,
                         Cmd::Listening(l) => st.listening = l,
                         Cmd::Stop(s) => st.stop = s,
+                        Cmd::Prompt(q) => st.prompt = q,
                         Cmd::Place(r) => placed = r,
                         Cmd::Quit => quit.store(true, Ordering::SeqCst),
                     }
@@ -304,7 +365,13 @@ fn run(
                 }
                 let pulse = (started.elapsed().as_secs_f32() * 1.1) % 1.0;
                 surf.present(&render(&st, pulse))?;
-                surf.set_input(&if st.stop { vec![stop_rect()] } else { vec![] })?;
+                surf.set_input(&if st.prompt.is_some() {
+                    vec![deny_rect(), allow_rect()]
+                } else if st.stop {
+                    vec![stop_rect()]
+                } else {
+                    vec![]
+                })?;
                 surf.show()?;
                 was_visible = true;
             } else {
@@ -321,7 +388,18 @@ fn run(
         for ev in surf.events()? {
             if let Event::ButtonPress(b) = ev {
                 let p = ghosthand_core::Point::new(b.event_x as i32, b.event_y as i32);
-                if st.stop && stop_rect().contains(p) {
+                if st.prompt.is_some() {
+                    let answer = if allow_rect().contains(p) {
+                        Some(true)
+                    } else if deny_rect().contains(p) {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    if let (Some(a), Some(cb)) = (answer, on_confirm.lock().unwrap().as_ref()) {
+                        cb(a);
+                    }
+                } else if st.stop && stop_rect().contains(p) {
                     if let Some(cb) = on_stop.lock().unwrap().as_ref() {
                         cb();
                     }
@@ -347,6 +425,7 @@ mod tests {
             text: "Clicking at 10, 20".into(),
             listening: false,
             stop: true,
+            prompt: None,
         };
         let pm = render(&s, 0.0);
         assert_eq!(px(&pm, 0, 0)[3], 0, "corner is cut by the pill");
@@ -370,11 +449,48 @@ mod tests {
     }
 
     #[test]
+    fn a_question_shows_allow_and_deny_instead_of_stop() {
+        let s = BarState {
+            text: "working".into(),
+            listening: false,
+            stop: true,
+            prompt: Some("Allow? this presses the button \"Send\"".into()),
+        };
+        assert!(s.visible());
+        let pm = render(&s, 0.0);
+        let (a, d, st) = (allow_rect(), deny_rect(), stop_rect());
+        // Allow is the bone-coloured button, Deny the grey one, and the red Stop is gone.
+        assert_eq!(
+            px(&pm, (a.x + 4) as u32, (a.y + 4) as u32)[..3],
+            [227, 223, 211]
+        );
+        assert_eq!(
+            px(&pm, (d.x + 4) as u32, (d.y + 4) as u32)[..3],
+            [52, 56, 62]
+        );
+        assert_ne!(
+            px(&pm, (st.x + 4) as u32, (st.y + 4) as u32)[..3],
+            [224, 93, 79]
+        );
+        // The two buttons do not overlap each other or leave the bar.
+        assert!(d.x + d.width as i32 <= a.x && a.x + a.width as i32 <= W as i32);
+        // The edge turns amber so it is noticed.
+        assert_eq!(px(&pm, W / 2, 0)[..3], [210, 168, 92]);
+        // A question alone is enough to show the bar.
+        assert!(BarState {
+            prompt: Some("x".into()),
+            ..Default::default()
+        }
+        .visible());
+    }
+
+    #[test]
     fn listening_dot_is_red_and_pulses() {
         let s = BarState {
             text: String::new(),
             listening: true,
             stop: false,
+            prompt: None,
         };
         let a = render(&s, 0.0);
         let b = render(&s, 0.9);

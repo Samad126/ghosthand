@@ -40,6 +40,7 @@ enum Cmd {
 }
 
 type StopCallback = Box<dyn Fn() + Send + Sync>;
+type ConfirmCallback = Box<dyn Fn(bool) + Send + Sync>;
 
 pub struct X11Overlay {
     cursor: cursor::AiCursor,
@@ -47,6 +48,7 @@ pub struct X11Overlay {
     tx: Mutex<mpsc::Sender<Cmd>>,
     next_id: AtomicU64,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
+    on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -62,7 +64,8 @@ impl X11Overlay {
         let (tx, rx) = mpsc::channel();
         let on_stop: Arc<Mutex<Option<StopCallback>>> = Arc::new(Mutex::new(None));
         let cursor = cursor::AiCursor::start(display)?;
-        let bar = bar::TopBar::start(display, on_stop.clone())?;
+        let on_confirm: Arc<Mutex<Option<ConfirmCallback>>> = Arc::new(Mutex::new(None));
+        let bar = bar::TopBar::start(display, on_stop.clone(), on_confirm.clone())?;
         let cb = on_stop.clone();
         let handle = std::thread::Builder::new()
             .name("ghosthand-overlay".into())
@@ -78,6 +81,7 @@ impl X11Overlay {
             tx: Mutex::new(tx),
             next_id: AtomicU64::new(1),
             on_stop,
+            on_confirm,
             thread: Mutex::new(Some(handle)),
         }))
     }
@@ -93,6 +97,17 @@ impl X11Overlay {
     /// Called (on the overlay thread) when the user clicks the on-screen Stop button.
     pub fn on_stop(&self, f: impl Fn() + Send + Sync + 'static) {
         *self.on_stop.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Called (on the overlay thread) when the user clicks Allow (`true`) or Deny (`false`) on a
+    /// question shown with [`set_confirm`](Self::set_confirm).
+    pub fn on_confirm(&self, f: impl Fn(bool) + Send + Sync + 'static) {
+        *self.on_confirm.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Ask a question in the top bar with Allow / Deny buttons; `None` takes it away.
+    pub fn set_confirm(&self, question: Option<String>) {
+        self.bar.set_prompt(question);
     }
 
     /// Show or hide the Stop button in the top bar (the only part of the overlay that takes clicks).

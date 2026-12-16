@@ -241,6 +241,44 @@ fn overlay_end_to_end() {
         "stop callback not invoked"
     );
 
+    // --- a question: Allow and Deny take over from Stop, and each click reports its answer
+    let answers: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+    let a2 = answers.clone();
+    overlay.on_confirm(move |allow| a2.lock().unwrap().push(allow));
+    overlay.set_confirm(Some("Allow? this presses the button \"Send\"".into()));
+    let (allow, deny) = (bar::allow_rect(), bar::deny_rect());
+    assert!(
+        wait_for(|| platform
+            .capture(None)
+            .unwrap()
+            .pixel((bx + allow.x + 6) as u32, (by + allow.y + 6) as u32)[..3]
+            == BONE),
+        "the Allow button was not drawn"
+    );
+    let stops_before = stops.load(Ordering::SeqCst);
+    for (r, _) in [(deny, false), (allow, true)] {
+        platform
+            .mouse_move(Point::new(bx + r.x + 10, by + r.y + 14))
+            .unwrap();
+        platform.mouse_button(MouseButton::Left, true).unwrap();
+        platform.mouse_button(MouseButton::Left, false).unwrap();
+    }
+    assert!(
+        wait_for(|| answers.lock().unwrap().len() >= 2),
+        "button clicks were not reported"
+    );
+    assert_eq!(
+        *answers.lock().unwrap(),
+        vec![false, true],
+        "Deny then Allow"
+    );
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        stops_before,
+        "clicking Allow is not clicking Stop"
+    );
+    overlay.set_confirm(None);
+
     // --- listening shows the red mic dot even with no text
     overlay
         .draw(OverlayItem::Bar {

@@ -207,6 +207,43 @@ pub fn confirmer(yes: bool) -> Arc<dyn Confirmer> {
     }
 }
 
+/// A confirmer that asks "Allow?" where you can see it: on the top bar with Allow / Deny buttons
+/// (when there is one) and in the terminal output, and that a spoken "yes" / "no" can answer
+/// (give the returned broker to the voice controller). Nothing is approved without an answer;
+/// silence or Stop means no. With `yes` (`--yes`) everything is approved and nothing is asked.
+pub fn asking_confirmer(
+    cfg: &Config,
+    yes: bool,
+    x11: Option<&Arc<X11Overlay>>,
+) -> (
+    Arc<dyn Confirmer>,
+    Option<Arc<ghosthand_core::confirm::ConfirmBroker>>,
+) {
+    use ghosthand_core::confirm::ConfirmBroker;
+    if yes {
+        return (Arc::new(ghosthand_core::executor::AutoConfirm), None);
+    }
+    let broker = Arc::new(ConfirmBroker::new(std::time::Duration::from_secs(
+        cfg.agent.confirm_timeout_s.max(1),
+    )));
+    let bar = x11.cloned();
+    broker.on_change(move |p| {
+        if let Some(o) = &bar {
+            o.set_confirm(p.map(|q| q.prompt()));
+        }
+        if let Some(q) = p {
+            eprintln!("\n? {} Say yes or no, or press Allow / Deny.", q.prompt());
+        }
+    });
+    if let Some(o) = x11 {
+        let b = broker.clone();
+        o.on_confirm(move |allow| {
+            b.resolve(allow);
+        });
+    }
+    (broker.clone() as Arc<dyn Confirmer>, Some(broker))
+}
+
 pub type Stopper = Arc<dyn Fn(&'static str) + Send + Sync>;
 
 /// Everything that can abort running sessions from outside the model loop:
@@ -314,5 +351,44 @@ pub fn build_model_lenient(
             let msg = format!("no model available: {e}");
             (Arc::new(NoModel(msg.clone())), Some(msg))
         }
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::*;
+    use ghosthand_core::action::Action;
+
+    fn type_action() -> Action {
+        Action::Type { text: "x".into() }
+    }
+
+    #[test]
+    fn yes_approves_without_asking_and_gives_voice_nothing_to_answer() {
+        let (c, broker) = asking_confirmer(&Config::default(), true, None);
+        assert!(c.confirm(&type_action(), "r"));
+        assert!(broker.is_none());
+    }
+
+    #[test]
+    fn without_yes_nothing_is_approved_until_someone_answers() {
+        let mut cfg = Config::default();
+        cfg.agent.confirm_timeout_s = 1;
+        let (c, broker) = asking_confirmer(&cfg, false, None);
+        let broker = broker.expect("a broker to answer through");
+        // Nobody answers: the one-second timeout is a no.
+        assert!(!c.confirm(&type_action(), "r"));
+        // Someone answers: allowed.
+        let b = broker.clone();
+        let h = std::thread::spawn(move || {
+            while b.pending().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            b.resolve(true)
+        });
+        cfg.agent.confirm_timeout_s = 30;
+        broker.set_timeout(std::time::Duration::from_secs(30));
+        assert!(c.confirm(&type_action(), "r"));
+        assert!(h.join().unwrap());
     }
 }
