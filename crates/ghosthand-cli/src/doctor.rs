@@ -1,0 +1,227 @@
+//! `ghosthand doctor`: tell the user exactly what will and won't work on this machine.
+
+use ghosthand_core::config::{Config, ProviderKind, SttKind};
+use std::path::Path;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+struct Report {
+    rows: Vec<(Level, String, String)>,
+}
+
+impl Report {
+    fn add(&mut self, l: Level, name: &str, detail: impl Into<String>) {
+        self.rows.push((l, name.to_string(), detail.into()));
+    }
+}
+
+fn env_set(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.is_empty())
+}
+
+/// Returns true when nothing failed.
+pub fn run(config_path: Option<&Path>) -> bool {
+    let mut r = Report { rows: vec![] };
+
+    // Session type
+    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());
+    let display = std::env::var("DISPLAY").ok();
+    match (&display, std::env::var_os("WAYLAND_DISPLAY").is_some()) {
+        (Some(d), false) => r.add(Level::Ok, "display", format!("X11 on {d} (session: {session})")),
+        (Some(d), true) => r.add(Level::Warn, "display", format!("Wayland session with XWayland ({d}); only X11/XWayland windows can be controlled reliably")),
+        (None, true) => r.add(Level::Fail, "display", "Wayland-only session: DISPLAY is not set. Ghosthand needs X11 or XWayland for now"),
+        (None, false) => r.add(Level::Fail, "display", "DISPLAY is not set (no graphical session?)"),
+    }
+
+    // Platform
+    match ghosthand_platform::default_platform() {
+        Ok(p) => {
+            let size = p
+                .screen_info()
+                .map(|s| format!("{}x{}", s.width, s.height))
+                .unwrap_or_default();
+            r.add(
+                Level::Ok,
+                "x11 + XTEST",
+                format!("connected, screen {size}, input injection available"),
+            );
+            let t = std::time::Instant::now();
+            match p.capture(None) {
+                Ok(f) => r.add(
+                    Level::Ok,
+                    "screen capture",
+                    format!("{}x{} in {} ms", f.width, f.height, t.elapsed().as_millis()),
+                ),
+                Err(e) => r.add(Level::Fail, "screen capture", e.to_string()),
+            }
+            match p.list_windows() {
+                Ok(w) if !w.is_empty() => r.add(
+                    Level::Ok,
+                    "window list",
+                    format!("{} windows (EWMH window manager)", w.len()),
+                ),
+                Ok(_) => r.add(
+                    Level::Warn,
+                    "window list",
+                    "no windows reported; is an EWMH window manager running?",
+                ),
+                Err(e) => r.add(Level::Warn, "window list", e.to_string()),
+            }
+            match p.clipboard_get() {
+                Ok(_) => r.add(Level::Ok, "clipboard", "readable"),
+                Err(e) => r.add(Level::Warn, "clipboard", e.to_string()),
+            }
+        }
+        Err(e) => r.add(Level::Fail, "x11 + XTEST", e.to_string()),
+    }
+
+    // Overlay
+    match ghosthand_overlay::X11Overlay::start(None) {
+        Ok(o) => {
+            r.add(
+                Level::Ok,
+                "overlay",
+                "X SHAPE available (click-through overlay and Stop button will work)",
+            );
+            o.shutdown();
+        }
+        Err(e) => r.add(
+            Level::Warn,
+            "overlay",
+            format!("{e} (agent runs without on-screen annotations)"),
+        ),
+    }
+
+    // Kill switch
+    match ghosthand_platform::watch::spawn(|_| {}) {
+        Ok(_k) => r.add(
+            Level::Ok,
+            "kill switch",
+            "double-Escape and Ctrl+Space watcher can start",
+        ),
+        Err(e) => r.add(Level::Warn, "kill switch", e.to_string()),
+    }
+
+    // Voice
+    match ghosthand_voice::mic::detect_recorder(None) {
+        Some(c) => r.add(Level::Ok, "microphone", format!("recorder: {}", c[0])),
+        None => r.add(
+            Level::Warn,
+            "microphone",
+            "no arecord/parecord found (install alsa-utils or pulseaudio-utils for voice mode)",
+        ),
+    }
+
+    // Config
+    let path = config_path
+        .map(Path::to_path_buf)
+        .or_else(Config::default_path);
+    let cfg = match &path {
+        Some(p) if p.exists() => match Config::load(p) {
+            Ok(c) => {
+                r.add(Level::Ok, "config", format!("{} (valid)", p.display()));
+                c
+            }
+            Err(e) => {
+                r.add(Level::Fail, "config", format!("{}: {e}", p.display()));
+                Config::default()
+            }
+        },
+        Some(p) => {
+            r.add(
+                Level::Ok,
+                "config",
+                format!(
+                    "{} not found; using defaults (`ghosthand config init` creates it)",
+                    p.display()
+                ),
+            );
+            Config::default()
+        }
+        None => {
+            r.add(
+                Level::Warn,
+                "config",
+                "cannot determine config location (HOME unset)",
+            );
+            Config::default()
+        }
+    };
+
+    // Model keys
+    let mut any_key = false;
+    for kind in [
+        ProviderKind::Anthropic,
+        ProviderKind::Openai,
+        ProviderKind::Gemini,
+    ] {
+        let env = if kind == cfg.provider.kind {
+            cfg.provider
+                .api_key_env
+                .clone()
+                .unwrap_or_else(|| kind.default_key_env().to_string())
+        } else {
+            kind.default_key_env().to_string()
+        };
+        let present =
+            env_set(&env) || (kind == cfg.provider.kind && cfg.provider.api_key.is_some());
+        any_key |= present;
+        let active = if kind == cfg.provider.kind {
+            " (selected)"
+        } else {
+            ""
+        };
+        r.add(
+            if present { Level::Ok } else { Level::Warn },
+            &format!("model: {kind:?}").to_lowercase(),
+            format!(
+                "${env} {}{active}",
+                if present { "is set" } else { "is not set" }
+            ),
+        );
+    }
+    if !any_key && cfg.provider.base_url.is_none() {
+        r.add(Level::Warn, "model", "no API key found: agent tasks need one (or `--base-url` for a local server); direct control and MCP still work");
+    }
+    let stt_env = match cfg.voice.stt {
+        SttKind::Openai => "OPENAI_API_KEY",
+        SttKind::Gemini => "GEMINI_API_KEY",
+        SttKind::Mock => "",
+    };
+    if !stt_env.is_empty() {
+        let ok = cfg.voice.resolve_api_key().is_some() || cfg.voice.base_url.is_some();
+        r.add(
+            if ok { Level::Ok } else { Level::Warn },
+            "speech-to-text",
+            format!(
+                "{:?} backend: {}",
+                cfg.voice.stt,
+                if ok {
+                    "credentials found"
+                } else {
+                    "no credentials; voice mode needs them"
+                }
+            )
+            .to_lowercase(),
+        );
+    }
+
+    let mut failed = false;
+    for (l, name, detail) in &r.rows {
+        let mark = match l {
+            Level::Ok => "✓",
+            Level::Warn => "!",
+            Level::Fail => {
+                failed = true;
+                "✗"
+            }
+        };
+        println!("{mark} {name:<16} {detail}");
+    }
+    !failed
+}
