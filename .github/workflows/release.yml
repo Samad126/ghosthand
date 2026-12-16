@@ -17,6 +17,11 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    # A push to main only matters here when dependencies change: it refreshes the build cache.
+    paths: [Cargo.lock, ".github/workflows/release.yml"]
+  schedule:
+    - cron: "0 4 * * 1"   # weekly, so the cache is never evicted for being unused
   workflow_dispatch:
 
 permissions:
@@ -49,7 +54,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # A tag's own cache cannot be reused by the next tag, but a tag can restore what the main
+      # branch saved. So only main / scheduled runs save; tag runs just restore.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release -p ghosthand-cli -p ghosthand-ui
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
@@ -89,7 +99,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      # A tag's own cache cannot be reused by the next tag, but a tag can restore what the main
+      # branch saved. So only main / scheduled runs save; tag runs just restore.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build both architectures
         run: |
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -157,7 +172,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # A tag's own cache cannot be reused by the next tag, but a tag can restore what the main
+      # branch saved. So only main / scheduled runs save; tag runs just restore.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release -p ghosthand-cli -p ghosthand-ui
       - run: cargo install cargo-deb --locked
       - name: Packages
