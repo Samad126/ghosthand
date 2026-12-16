@@ -58,7 +58,25 @@ export OPENAI_API_KEY=...        # speech-to-text (or voice.stt = "gemini", or a
 ghosthand listen --early         # speak a task; say "stop", "pause", "resume"; speak again to steer
 ```
 
-Add `--speak` (or `voice.speak = true`) and the agent reads its final answer aloud. It uses a local speech command when one is installed (`spd-say`, `espeak-ng`, `espeak`, or your own `voice.tts_command`, with the text appended as the last argument), otherwise an OpenAI-compatible `/audio/speech` endpoint (`voice.tts = "openai"`, with `voice.tts_model`, `voice.tts_voice` and `voice.tts_base_url`; a local TTS server works). The microphone is ignored while it speaks so the agent doesn't hear itself; Stop, Escape ×2 and Ctrl+Space still work.
+Add `--speak` (or `voice.speak = true`) and the agent reads its final answer aloud. It uses a local speech command when one is installed (`spd-say`, `espeak-ng`, `espeak`, or your own `voice.tts_command`, with the text appended as the last argument), otherwise an OpenAI-compatible `/audio/speech` endpoint (`voice.tts = "openai"`, with `voice.tts_model`, `voice.tts_voice` and `voice.tts_base_url`; a local TTS server works). By default the microphone is ignored while it speaks so the agent doesn't hear itself (see "Talking over it" below to change that); Stop, Escape ×2 and Ctrl+Space always work.
+
+### Talking over it, and keeping audio local
+
+Spoken replies are queued **sentence by sentence**, so the first sentence starts while the rest is still queued, and `voice.narrate = true` also speaks the model's commentary as it streams in (the final answer is only added if it says something new).
+
+* **Barge-in** (`voice.barge_in`, `--barge-in`): `off` (default) ignores the microphone while Ghosthand speaks; `auto` listens with a higher bar (`voice.barge_in_factor`, default 2.5x the normal threshold) so a normal voice cuts the reply off but the reply's own sound is less likely to; `always` lets any speech interrupt. What you say while interrupting is your next request.
+* **Echo filter** (`voice.echo_overlap`, default 0.6): a transcript that shares at least that fraction of its words with what Ghosthand just said is treated as its own voice coming back through the microphone and dropped; it never starts or steers a task. Fewer than three words are never judged, so "stop" always gets through.
+* **Stop and corrections.** "stop", "cancel", "never mind" stop the task, "wait" / "pause" pause it, and `voice.cancel_words` adds your own (defaults include `halt`, `stopp`, `abbrechen`, `iptal`). Anything else you say while a task runs is a correction and is sent as `Previous request: …; correction: …`, so the model keeps the original goal; it also cuts off a spoken reply.
+* **Audio that stays on this machine** (`voice.local_only = true` or `listen --stt-local`): speech-to-text (and a speech endpoint, if you use one) must be a server on a literal loopback address such as `http://127.0.0.1:8178/v1`. Host names (even `localhost`), other addresses and credentials in the URL are refused; redirects are never followed, proxy settings (including the environment's) are ignored and no API key is sent. `ghosthand doctor` checks that something is listening. The text of your request still goes to the model you chose. `--stt-language es` (or `voice.language`) tells the transcriber your language.
+
+Any OpenAI-compatible transcription server that listens on a loopback address works; for example `whisper.cpp`'s `whisper-server`, started with `--host 127.0.0.1 --port 8178 --inference-path /v1/audio/transcriptions -m <model>` (check `whisper-server --help` for your version; Ghosthand's own tests use a mocked server, not a real Whisper). Then:
+
+```toml
+[voice]
+local_only = true
+base_url = "http://127.0.0.1:8178/v1"
+barge_in = "auto"        # use headphones for reliable hands-free interruption
+```
 
 The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
 
@@ -281,6 +299,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 
 * **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
+* **No echo cancellation.** Barge-in raises a threshold and the echo filter compares words, which helps but is not acoustic echo cancellation: on laptop speakers Ghosthand can still interrupt itself or miss you. Use headphones for hands-free barge-in, or keep `voice.barge_in = "off"`. Sentences are spoken in order as they complete; synthesising the next one while the current one plays is not done.
 * **Voice is speech-to-text based**, not a native audio model. Spoken replies are a separate text-to-speech step (see below), not native audio output, so there is a short delay between the answer and the voice.
 * The overlay is opaque and 1-bit-shaped (works without a compositor): no translucency, and the AI cursor's outer edge is slightly jagged. The AI cursor glides between actions but doesn't trace the exact path of the real pointer.
 * **`background` is accessibility-only.** There is no way to send synthetic mouse or key events to a window that is not in front on X11 that applications reliably honour, so background mode uses AT-SPI controls and nothing else; apps that do not expose controls cannot be driven in it.

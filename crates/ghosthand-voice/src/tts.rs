@@ -7,11 +7,11 @@ use async_trait::async_trait;
 use ghosthand_core::audio::Tts;
 use ghosthand_core::config::{TtsKind, VoiceConfig};
 use ghosthand_core::{Error, Result};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
@@ -139,6 +139,20 @@ impl OpenAiTts {
         }
     }
 
+    /// Local-only: a speech server on a loopback IP; no key, no redirects, no proxy.
+    pub fn local(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        voice: impl Into<String>,
+        player: Vec<String>,
+    ) -> Result<Self> {
+        let base_url = base_url.into();
+        crate::stt::require_loopback(&base_url, "the speech server (voice.tts_base_url)")?;
+        let mut t = Self::new(base_url, None, model, voice, player);
+        t.client = crate::stt::local_client();
+        Ok(t)
+    }
+
     /// The synthesized WAV for `text`.
     pub async fn synthesize(&self, text: &str) -> Result<Vec<u8>> {
         let mut rb = self
@@ -214,6 +228,14 @@ pub fn build_tts(cfg: &VoiceConfig) -> Result<Option<Arc<dyn Tts>>> {
                     .into(),
             )
         })?;
+        if cfg.local_only {
+            return Ok(Arc::new(OpenAiTts::local(
+                cfg.tts_base_url(),
+                cfg.tts_model(),
+                cfg.tts_voice(),
+                player,
+            )?));
+        }
         let key = cfg.tts_api_key();
         if key.is_none() && cfg.tts_base_url.is_none() && cfg.base_url.is_none() {
             return Err(Error::Config("no API key for text-to-speech: set $OPENAI_API_KEY or voice.api_key, point voice.tts_base_url at a local server, or use voice.tts = \"command\"".into()));
@@ -259,22 +281,117 @@ pub fn prepare_speech(text: &str, max_chars: usize) -> String {
     }
 }
 
-struct ActiveGuard(Arc<AtomicUsize>);
-impl Drop for ActiveGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+/// Split text into sentences. A sentence ends at `.`, `!` or `?` followed by whitespace or the
+/// end of the text, so "3.5" and "e.g.x" stay whole; very short fragments are joined to the next
+/// sentence so the speech engine is never asked to say just "Ok.".
+pub fn split_sentences(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        cur.push(*c);
+        let boundary = matches!(c, '.' | '!' | '?' | '\u{2026}')
+            && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+        if boundary && cur.trim().chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+            out.push(cur.trim().to_string());
+            cur.clear();
+        }
+    }
+    let rest = cur.trim();
+    if !rest.is_empty() {
+        match out.last_mut() {
+            Some(last) if rest.chars().filter(|c| c.is_alphanumeric()).count() < 3 => {
+                last.push(' ');
+                last.push_str(rest);
+            }
+            _ => out.push(rest.to_string()),
+        }
+    }
+    out
+}
+
+/// Turns streamed text into whole sentences as they complete, so speech can start while the rest
+/// of the answer is still being written.
+#[derive(Debug, Default)]
+pub struct SentenceBuffer {
+    pending: String,
+}
+
+impl SentenceBuffer {
+    /// Add streamed text; returns the sentences that are now complete.
+    pub fn push(&mut self, delta: &str) -> Vec<String> {
+        self.pending.push_str(delta);
+        // Everything up to the last sentence ending followed by whitespace is complete; the tail
+        // may still grow. (A boundary at the very end of the buffer waits for the next delta, so
+        // "3." is not cut before ".5" arrives.)
+        let cut = self
+            .pending
+            .char_indices()
+            .filter(|(i, c)| {
+                matches!(c, '.' | '!' | '?' | '\u{2026}')
+                    && self.pending[i + c.len_utf8()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|n| n.is_whitespace())
+            })
+            .map(|(i, c)| i + c.len_utf8())
+            .next_back();
+        let Some(cut) = cut else {
+            return vec![];
+        };
+        let done: String = self.pending[..cut].to_string();
+        self.pending = self.pending[cut..].trim_start().to_string();
+        split_sentences(&done)
+    }
+
+    /// The unfinished tail, once the stream has ended.
+    pub fn finish(&mut self) -> Vec<String> {
+        let rest = std::mem::take(&mut self.pending);
+        split_sentences(&rest)
     }
 }
 
 /// Speak the final answer (or failure) of `session` when it ends.
 pub fn announce(speaker: &Arc<Speaker>, session: &ghosthand_agent::Session) {
+    announce_with(speaker, session, false);
+}
+
+/// Like [`announce`]. With `narrate`, the model's commentary is also spoken, sentence by
+/// sentence, while it is still streaming; the final answer is then only added if it says
+/// something the commentary did not.
+pub fn announce_with(speaker: &Arc<Speaker>, session: &ghosthand_agent::Session, narrate: bool) {
     use ghosthand_core::event::Event;
     let speaker = speaker.clone();
     let (past, mut rx) = session.subscribe();
     tokio::spawn(async move {
-        let say = |e: &Event| match e {
+        let mut buf = SentenceBuffer::default();
+        let mut narrated = String::new();
+        let mut handle = |e: &Event| match e {
+            Event::Thinking { text } if narrate => {
+                narrated.push_str(text);
+                for s in buf.push(text) {
+                    speaker.enqueue(&s);
+                }
+                false
+            }
+            Event::ActionStarted { .. } if narrate => {
+                // A new step starts a new thought: speak what is left of the last one.
+                for s in buf.finish() {
+                    speaker.enqueue(&s);
+                }
+                false
+            }
             Event::Finished { summary } => {
-                speaker.say(summary);
+                if narrate {
+                    for s in buf.finish() {
+                        speaker.enqueue(&s);
+                    }
+                    if ghosthand_core::audio::echo_overlap(summary, &narrated) < 0.9 {
+                        speaker.enqueue_text(summary);
+                    }
+                } else {
+                    speaker.say(summary);
+                }
                 true
             }
             Event::Error { message } => {
@@ -284,33 +401,49 @@ pub fn announce(speaker: &Arc<Speaker>, session: &ghosthand_agent::Session) {
             Event::Stopped { .. } => true,
             _ => false,
         };
-        if past.iter().any(say) {
-            return;
+        for e in &past {
+            if handle(e) {
+                return;
+            }
         }
         while let Ok(e) = rx.recv().await {
-            if say(&e) {
+            if handle(&e) {
                 return;
             }
         }
     });
 }
 
-/// Speaks one thing at a time; a new `say` or a `stop` cuts off what is playing.
+/// What the speaker is doing; one lock so the queue and the "is a worker running" flag can never
+/// disagree (a sentence queued just as the worker finishes is never stranded).
+#[derive(Default)]
+struct Core {
+    queue: VecDeque<String>,
+    running: bool,
+    worker: Option<JoinHandle<()>>,
+    /// Sentences that started playing, newest last (for recognising our own echo).
+    recent: VecDeque<(String, Instant)>,
+}
+
+/// Speaks one sentence at a time, in order; `say` replaces whatever is playing, `enqueue` adds to
+/// it, `stop` cuts everything off.
 pub struct Speaker {
     tts: Arc<dyn Tts>,
     max_chars: usize,
-    current: Mutex<Option<JoinHandle<()>>>,
-    active: Arc<AtomicUsize>,
+    core: Arc<Mutex<Core>>,
     on_error: Arc<dyn Fn(String) + Send + Sync>,
 }
+
+/// How long a spoken sentence still counts as "what we just said" for echo detection. Long enough
+/// to cover playback plus the delay of transcribing it.
+pub const ECHO_WINDOW: Duration = Duration::from_secs(10);
 
 impl Speaker {
     pub fn new(tts: Arc<dyn Tts>, max_chars: usize) -> Self {
         Self {
             tts,
             max_chars,
-            current: Mutex::new(None),
-            active: Arc::new(AtomicUsize::new(0)),
+            core: Arc::new(Mutex::new(Core::default())),
             on_error: Arc::new(|e| tracing::warn!("speech failed: {e}")),
         }
     }
@@ -320,36 +453,87 @@ impl Speaker {
         self
     }
 
-    /// Must be called inside a tokio runtime.
+    /// Replace anything being said with `text`. Must be called inside a tokio runtime.
     pub fn say(&self, text: &str) {
-        let text = prepare_speech(text, self.max_chars);
-        self.stop();
-        if text.is_empty() {
+        let sentences = split_sentences(&prepare_speech(text, self.max_chars));
+        let mut core = self.core.lock().unwrap();
+        Self::stop_locked(&mut core);
+        self.push_locked(&mut core, sentences);
+    }
+
+    /// Add `text` after whatever is already being said.
+    pub fn enqueue_text(&self, text: &str) {
+        let sentences = split_sentences(&prepare_speech(text, self.max_chars));
+        let mut core = self.core.lock().unwrap();
+        self.push_locked(&mut core, sentences);
+    }
+
+    /// Add one sentence after whatever is already being said.
+    pub fn enqueue(&self, sentence: &str) {
+        self.enqueue_text(sentence);
+    }
+
+    fn push_locked(&self, core: &mut Core, sentences: Vec<String>) {
+        core.queue
+            .extend(sentences.into_iter().filter(|s| !s.is_empty()));
+        if core.running || core.queue.is_empty() {
             return;
         }
-        let (tts, on_error) = (self.tts.clone(), self.on_error.clone());
-        self.active.fetch_add(1, Ordering::SeqCst);
-        let guard = ActiveGuard(self.active.clone());
-        let h = tokio::spawn(async move {
-            let _guard = guard;
-            if let Err(e) = tts.speak(&text).await {
-                on_error(e.to_string());
+        core.running = true;
+        let (tts, state, on_error) = (self.tts.clone(), self.core.clone(), self.on_error.clone());
+        core.worker = Some(tokio::spawn(async move {
+            loop {
+                let next = {
+                    let mut c = state.lock().unwrap();
+                    match c.queue.pop_front() {
+                        Some(s) => {
+                            c.recent.push_back((s.clone(), Instant::now()));
+                            while c.recent.len() > 12 {
+                                c.recent.pop_front();
+                            }
+                            s
+                        }
+                        None => {
+                            c.running = false;
+                            return;
+                        }
+                    }
+                };
+                if let Err(e) = tts.speak(&next).await {
+                    on_error(e.to_string());
+                }
             }
-        });
-        *self.current.lock().unwrap() = Some(h);
+        }));
     }
 
-    /// True while something is being spoken (the microphone is ignored meanwhile, so the
-    /// agent doesn't hear itself).
+    /// True while something is queued or being spoken.
     pub fn is_speaking(&self) -> bool {
-        self.active.load(Ordering::SeqCst) > 0
+        self.core.lock().unwrap().running
     }
 
-    /// Cut off any speech in progress (aborting drops the player, which kills it).
-    pub fn stop(&self) {
-        if let Some(h) = self.current.lock().unwrap().take() {
-            h.abort();
+    /// What was said (started playing) within `within`, oldest first, as one text. The microphone
+    /// can hear this back: see [`ghosthand_core::audio::echo_overlap`].
+    pub fn recent_speech(&self, within: Duration) -> String {
+        let core = self.core.lock().unwrap();
+        core.recent
+            .iter()
+            .filter(|(_, t)| t.elapsed() <= within)
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn stop_locked(core: &mut Core) {
+        core.queue.clear();
+        core.running = false;
+        if let Some(h) = core.worker.take() {
+            h.abort(); // dropping the player kills it
         }
+    }
+
+    /// Cut off any speech in progress and forget what was queued.
+    pub fn stop(&self) {
+        Self::stop_locked(&mut self.core.lock().unwrap());
     }
 }
 
@@ -372,6 +556,130 @@ mod tests {
         let long = "First sentence. Second sentence goes on and on and on.";
         assert_eq!(prepare_speech(long, 30), "First sentence.");
         assert_eq!(prepare_speech("abcdefghij klmnop", 8), "abcdefgh…");
+    }
+
+    #[test]
+    fn sentences_split_at_real_boundaries_only() {
+        assert_eq!(
+            split_sentences("Opening the app. It costs 3.5 dollars! Is that ok? Yes"),
+            [
+                "Opening the app.",
+                "It costs 3.5 dollars!",
+                "Is that ok?",
+                "Yes"
+            ]
+        );
+        assert_eq!(
+            split_sentences("  one sentence without end "),
+            ["one sentence without end"]
+        );
+        assert_eq!(
+            split_sentences("Hello there. Ok."),
+            ["Hello there. Ok."],
+            "a tiny tail joins the sentence before"
+        );
+        assert_eq!(
+            split_sentences("see e.g.this and v1.2.3 now"),
+            ["see e.g.this and v1.2.3 now"]
+        );
+        assert!(split_sentences("   ").is_empty());
+        assert_eq!(
+            split_sentences("Wait… what? Fine."),
+            ["Wait…", "what?", "Fine."]
+        );
+    }
+
+    #[test]
+    fn streamed_text_yields_sentences_as_they_complete() {
+        let mut b = SentenceBuffer::default();
+        assert!(b.push("Opening the ap").is_empty());
+        assert!(b.push("p. Then typ").iter().eq(["Opening the app."].iter()));
+        assert!(b.push("ing the number").is_empty());
+        // The end of the buffer is not a boundary until something follows it: "3." may be "3.5".
+        assert!(b
+            .push(". Done.")
+            .iter()
+            .eq(["Then typing the number."].iter()));
+        assert_eq!(b.finish(), ["Done."]);
+        assert!(b.finish().is_empty());
+        // Several sentences in one delta.
+        let mut b = SentenceBuffer::default();
+        assert_eq!(
+            b.push("One two three. Four five six. Sev"),
+            ["One two three.", "Four five six."]
+        );
+        assert_eq!(b.finish(), ["Sev"]);
+    }
+
+    #[tokio::test]
+    async fn speaker_queues_in_order_say_replaces_and_stop_forgets() {
+        let m = MockTts::default();
+        let said = m.said.clone();
+        let sp = Speaker::new(Arc::new(m), 500);
+        sp.enqueue("First sentence here.");
+        sp.enqueue("Second sentence here.");
+        sp.enqueue_text("Third one. And a fourth.");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            *said.lock().unwrap(),
+            [
+                "First sentence here.",
+                "Second sentence here.",
+                "Third one.",
+                "And a fourth."
+            ]
+        );
+        assert!(!sp.is_speaking(), "the worker ends when the queue is empty");
+        // It can be used again after it went idle (nothing is stranded).
+        sp.enqueue("Fifth sentence here.");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(said.lock().unwrap().len(), 5);
+        // Recent speech is what was started, oldest first, and ages out.
+        let recent = sp.recent_speech(Duration::from_secs(5));
+        assert!(
+            recent.starts_with("First sentence here.") && recent.ends_with("Fifth sentence here.")
+        );
+        assert_eq!(sp.recent_speech(Duration::from_nanos(1)), "");
+    }
+
+    struct Gate(Arc<Mutex<Vec<String>>>);
+    #[async_trait]
+    impl Tts for Gate {
+        fn name(&self) -> &str {
+            "gate"
+        }
+        async fn speak(&self, text: &str) -> Result<()> {
+            self.0.lock().unwrap().push(text.to_string());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_cuts_the_current_sentence_and_drops_the_rest() {
+        let log = Arc::new(Mutex::new(vec![]));
+        let sp = Speaker::new(Arc::new(Gate(log.clone())), 500);
+        sp.say("Alpha beta gamma. Delta epsilon zeta. Eta theta iota.");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(sp.is_speaking());
+        sp.stop();
+        assert!(!sp.is_speaking());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["Alpha beta gamma."],
+            "nothing after the cut"
+        );
+        // `say` replaces what is playing with the new text.
+        sp.say("One two three. Four five six.");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        sp.say("Seven eight nine.");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let l = log.lock().unwrap().clone();
+        assert_eq!(
+            l,
+            ["Alpha beta gamma.", "One two three.", "Seven eight nine."]
+        );
     }
 
     #[tokio::test]

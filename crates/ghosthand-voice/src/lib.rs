@@ -13,5 +13,8 @@ pub mod vad;
 
 pub use controller::{VoiceController, VoiceEvent};
 pub use ghosthand_core::audio::{parse_command, VoiceCommand};
-pub use stt::{build_stt, GeminiStt, MockStt, OpenAiStt};
-pub use tts::{announce, build_tts, MockTts, Speaker};
+pub use stt::{build_stt, require_loopback, GeminiStt, MockStt, OpenAiStt};
+pub use tts::{
+    announce, announce_with, build_tts, split_sentences, MockTts, SentenceBuffer, Speaker,
+    ECHO_WINDOW,
+};

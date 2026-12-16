@@ -1,10 +1,10 @@
 //! Spoken control of Ghosthand: utterances become tasks, steering messages or commands.
 
-use crate::tts::{announce, Speaker};
+use crate::tts::{announce_with, Speaker, ECHO_WINDOW};
 use crate::vad::{Vad, VadConfig, VadEvent};
 use ghosthand_agent::{Agent, Session, StartOptions};
-use ghosthand_core::audio::{is_noise, parse_command, Pcm, Stt, VoiceCommand};
-use ghosthand_core::config::VoiceConfig;
+use ghosthand_core::audio::{echo_overlap, is_noise, parse_command_with, Pcm, Stt, VoiceCommand};
+use ghosthand_core::config::{BargeIn, VoiceConfig};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -17,6 +17,10 @@ pub enum VoiceEvent {
     /// Final transcript of an utterance.
     Transcript(String),
     Command(VoiceCommand),
+    /// The user started talking over a spoken reply, which was cut off.
+    BargeIn,
+    /// A transcript that was the agent's own voice coming back through the microphone (dropped).
+    Echo(String),
     /// A session was started from speech (`early` = before the speaker finished).
     SessionStarted {
         id: Uuid,
@@ -81,13 +85,20 @@ impl VoiceController {
             f(s);
         }
         if let Some(sp) = &self.speaker {
-            announce(sp, s);
+            announce_with(sp, s, self.cfg.narrate);
         }
     }
 
     pub fn with_start_options(mut self, o: StartOptions) -> Self {
         self.start_opts = o;
         self
+    }
+
+    /// Is `text` just the agent's own voice, heard again?
+    fn is_echo(&self, text: &str) -> bool {
+        self.speaker.as_ref().is_some_and(|sp| {
+            echo_overlap(text, &sp.recent_speech(ECHO_WINDOW)) >= self.cfg.echo_overlap
+        })
     }
 
     fn vad_config(&self) -> VadConfig {
@@ -123,20 +134,32 @@ impl VoiceController {
             if !audio_open && pending_jobs == 0 {
                 break;
             }
+            let playing = self.speaker.as_ref().is_some_and(|s| s.is_speaking());
             tokio::select! {
                 chunk = audio.recv(), if audio_open => match chunk {
                     None => audio_open = false,
-                    // Don't transcribe our own voice.
-                    Some(_) if self.speaker.as_ref().is_some_and(|s| s.is_speaking()) => {}
+                    // While the agent talks, either ignore the microphone (the original behaviour)
+                    // or listen with a higher bar so it does not hear itself.
+                    Some(_) if playing && self.cfg.barge_in == BargeIn::Off => {}
                     Some(samples) => {
                         let was_speaking = vad.is_speaking();
                         let n = samples.len();
+                        vad.set_threshold(match (playing, self.cfg.barge_in) {
+                            (true, BargeIn::Auto) => self.cfg.vad_threshold * self.cfg.barge_in_factor.max(1.0),
+                            _ => self.cfg.vad_threshold,
+                        });
                         for ev in vad.push(&samples) {
                             match ev {
                                 VadEvent::SpeechStart => {
                                     utterance_no += 1;
                                     samples_since_partial = 0;
                                     early_text = None;
+                                    if playing {
+                                        if let Some(sp) = &self.speaker {
+                                            sp.stop();
+                                        }
+                                        emit(VoiceEvent::BargeIn);
+                                    }
                                     emit(VoiceEvent::SpeechStart);
                                 }
                                 VadEvent::End(pcm) => {
@@ -167,6 +190,9 @@ impl VoiceController {
                             if no != utterance_no || no <= finished_no || is_noise(&text) {
                                 continue;
                             }
+                            if self.is_echo(&text) {
+                                continue; // never start a task from our own voice
+                            }
                             emit(VoiceEvent::Partial(text.clone()));
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
                             if self.start_while_speaking && idle && early_text.is_none() && text.split_whitespace().count() >= 3 {
@@ -183,9 +209,14 @@ impl VoiceController {
                             if is_noise(&text) {
                                 continue;
                             }
+                            if self.is_echo(&text) {
+                                emit(VoiceEvent::Echo(text));
+                                continue;
+                            }
                             emit(VoiceEvent::Transcript(text.clone()));
                             let live = session.clone().filter(|s| !s.state().is_terminal());
-                            if let (Some(cmd), Some(s)) = (parse_command(&text), live.as_ref()) {
+                            let command = parse_command_with(&text, &self.cfg.cancel_words);
+                            if let (Some(cmd), Some(s)) = (command.clone(), live.as_ref()) {
                                 match cmd {
                                     VoiceCommand::Stop => s.stop("stopped by voice"),
                                     VoiceCommand::Pause => s.pause(),
@@ -194,7 +225,7 @@ impl VoiceController {
                                 emit(VoiceEvent::Command(cmd));
                                 continue;
                             }
-                            if parse_command(&text).is_some() {
+                            if command.is_some() {
                                 continue; // a bare command with nothing running is not a task
                             }
                             match (live, early_text.take()) {
@@ -205,7 +236,14 @@ impl VoiceController {
                                     emit(VoiceEvent::Steered);
                                 }
                                 (Some(s), None) => {
-                                    s.send_message(text);
+                                    // A correction: keep what was asked, add what changed.
+                                    if let Some(sp) = &self.speaker {
+                                        sp.stop();
+                                    }
+                                    s.send_message(format!(
+                                        "Previous request: {}; correction: {text}",
+                                        s.task()
+                                    ));
                                     emit(VoiceEvent::Steered);
                                 }
                                 (None, _) => {

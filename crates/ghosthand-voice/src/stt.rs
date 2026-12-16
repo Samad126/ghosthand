@@ -17,6 +17,42 @@ fn client() -> reqwest::Client {
         .expect("reqwest client")
 }
 
+/// A client for local-only mode: never follows a redirect, ignores proxy settings (including the
+/// environment's), so audio cannot be sent anywhere but the address that was checked.
+pub(crate) fn local_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .expect("reqwest client")
+}
+
+/// Local-only mode accepts only an `http(s)` URL whose host is a literal loopback IP address
+/// (`127.0.0.1`, `[::1]`), without credentials. Host *names* are refused, even `localhost`:
+/// resolving a name is one more place for the audio to be sent astray.
+pub fn require_loopback(url: &str, what: &str) -> Result<()> {
+    let bad = |why: &str| {
+        Error::Config(format!(
+            "voice.local_only: {what} must be a server on 127.0.0.1 or [::1] ({why}): {url}"
+        ))
+    };
+    let u = reqwest::Url::parse(url).map_err(|_| bad("not a valid URL"))?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err(bad("only http and https"));
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(bad("no credentials in the URL"));
+    }
+    let host = u.host_str().unwrap_or("").trim_matches(['[', ']']);
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) if ip.is_loopback() => Ok(()),
+        Ok(_) => Err(bad("that address is not loopback")),
+        Err(_) => Err(bad("use the IP address, not a host name")),
+    }
+}
+
 async fn read(resp: reqwest::Response, who: &str) -> Result<Value> {
     let status = resp.status();
     let text = resp
@@ -53,6 +89,26 @@ impl OpenAiStt {
             model: model.into(),
             language,
         }
+    }
+}
+
+impl OpenAiStt {
+    /// Local-only: a transcription server on a loopback IP. No key is sent, no redirect followed,
+    /// no proxy used.
+    pub fn local(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        language: Option<String>,
+    ) -> Result<Self> {
+        let base_url = base_url.into();
+        require_loopback(&base_url, "the speech-to-text server (voice.base_url)")?;
+        Ok(Self {
+            client: local_client(),
+            base_url: base_url.trim_end_matches('/').to_string(),
+            api_key: None,
+            model: model.into(),
+            language,
+        })
     }
 }
 
@@ -194,6 +250,20 @@ impl Stt for MockStt {
 }
 
 pub fn build_stt(cfg: &VoiceConfig) -> Result<Arc<dyn Stt>> {
+    if cfg.local_only {
+        return match cfg.stt {
+            SttKind::Openai => {
+                let base = cfg.base_url.clone().ok_or_else(|| {
+                    Error::Config("voice.local_only needs voice.base_url, e.g. http://127.0.0.1:8178/v1 (a local whisper server)".into())
+                })?;
+                Ok(Arc::new(OpenAiStt::local(base, cfg.model(), cfg.language.clone())?))
+            }
+            SttKind::Gemini => Err(Error::Config(
+                "voice.local_only cannot use voice.stt = \"gemini\" (a remote service); use a local whisper server with voice.stt = \"openai\"".into(),
+            )),
+            SttKind::Mock => Ok(Arc::new(MockStt::always(""))),
+        };
+    }
     let key = cfg.resolve_api_key();
     match cfg.stt {
         SttKind::Openai => {
