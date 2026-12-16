@@ -194,6 +194,7 @@ mod tests {
                 index: 1,
                 action: Action::Wait { ms: 0 },
                 outcome: ActionOutcome::ok(),
+                timings: None,
             },
             120,
         );
@@ -223,6 +224,7 @@ mod tests {
                 index: 1,
                 action: Action::Wait { ms: 0 },
                 outcome: ActionOutcome::err("blocked"),
+                timings: None,
             },
             1,
         );

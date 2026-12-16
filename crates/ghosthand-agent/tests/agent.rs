@@ -1091,3 +1091,109 @@ async fn the_list_is_refreshed_after_actions_and_old_numbers_stop_working() {
         mock.calls()
     );
 }
+
+fn latency_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("gh-latency-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn latency_log_records_the_six_clocks_and_never_what_was_typed() {
+    let dir = latency_dir("clocks");
+
+    let mock = Arc::new(MockPlatform::new(120, 120));
+    mock.set_frame_generator(|n| {
+        let v = (n * 40 % 250) as u8;
+        Frame::solid(120, 120, [v, v, v, 255])
+    });
+    let mut p = Hooked::new(vec![
+        turn(
+            "",
+            vec![
+                call("type", json!({"text": "hunter2-typed-secret"})),
+                call("wait", json!({"ms": 120})),
+            ],
+        ),
+        turn("", vec![call("done", json!({"summary": "ok"}))]),
+    ]);
+    // The first request takes a while to get going.
+    p.hook = Box::new(|n| {
+        if n == 0 {
+            std::thread::sleep(Duration::from_millis(70));
+        }
+    });
+    let mut cfg = fast_config();
+    cfg.agent.latency_log = true;
+    cfg.agent.latency_log_dir = Some(dir.to_string_lossy().into());
+    cfg.agent.settle_max_ms = 200;
+    let s = Agent::new(mock, Arc::new(p), cfg).start("log it", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+
+    let path = dir.join(format!("{}.jsonl", s.id()));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains("hunter2"),
+        "typed text leaked into the log: {text}"
+    );
+    let rows = ghosthand_core::timing::read_records(&path).unwrap();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert_eq!(
+        rows.iter().map(|r| r.action.as_str()).collect::<Vec<_>>(),
+        ["type", "wait"]
+    );
+    assert!(rows
+        .iter()
+        .all(|r| r.session == s.id().to_string() && r.turn == 1));
+    let (t, w) = (&rows[0].timings, &rows[1].timings);
+    assert!(
+        t.transport_ms.unwrap() >= 60,
+        "transport {:?}",
+        t.transport_ms
+    );
+    assert!(
+        w.dispatch_ms.unwrap() >= 110,
+        "a 120 ms wait: {:?}",
+        w.dispatch_ms
+    );
+    assert!(t.observe_ms.is_some() && t.inference_ms.is_some());
+    // The batch clocks are on every action of the batch, identically.
+    assert!(t.app_response_ms.is_some() && t.feedback_ms.is_some());
+    assert_eq!(
+        (t.app_response_ms, t.feedback_ms),
+        (w.app_response_ms, w.feedback_ms)
+    );
+    assert!(
+        w.inference_ms >= t.inference_ms,
+        "later tool calls arrive later"
+    );
+
+    // The event stream carries the per-action clocks that were known at the time.
+    let ev = s.events();
+    assert!(ev.iter().any(|e| matches!(
+        e,
+        Event::ActionFinished { timings: Some(t), .. } if t.dispatch_ms.is_some() && t.transport_ms.is_some()
+    )));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn latency_log_is_off_by_default_and_covers_instant_commands() {
+    let mock = Arc::new(MockPlatform::new(50, 50));
+    let none = agent(&mock, no_model_calls_expected());
+    let s = none.start("scroll down", StartOptions::default());
+    finish(&s).await;
+    let dir = latency_dir("instant");
+    assert!(!dir.exists(), "nothing is written unless asked");
+
+    let mut cfg = fast_config();
+    cfg.agent.latency_log = true;
+    cfg.agent.latency_log_dir = Some(dir.to_string_lossy().into());
+    let a = Agent::new(mock, no_model_calls_expected(), cfg);
+    let s = a.start("scroll down", StartOptions::default());
+    finish(&s).await;
+    let rows =
+        ghosthand_core::timing::read_records(&dir.join(format!("{}.jsonl", s.id()))).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].action.as_str(), rows[0].turn), ("scroll", 0));
+    assert!(rows[0].timings.dispatch_ms.is_some() && rows[0].timings.transport_ms.is_none());
+}

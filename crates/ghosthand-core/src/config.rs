@@ -178,6 +178,11 @@ pub struct AgentConfig {
     pub a11y: bool,
     /// Most controls listed per screenshot.
     pub a11y_max_controls: usize,
+    /// Write per-action timings (no screenshots, text or coordinates) to a local JSONL file;
+    /// see `ghosthand replay`.
+    pub latency_log: bool,
+    /// Where latency logs go (default: `$XDG_STATE_HOME/ghosthand/runs`).
+    pub latency_log_dir: Option<String>,
 }
 
 impl Default for AgentConfig {
@@ -200,6 +205,8 @@ impl Default for AgentConfig {
             instant_commands: true,
             a11y: true,
             a11y_max_controls: 120,
+            latency_log: false,
+            latency_log_dir: None,
         }
     }
 }

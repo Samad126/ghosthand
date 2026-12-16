@@ -539,3 +539,147 @@ fn real_binary_against_nested_x_server() {
         "agent's click should have moved the pointer"
     );
 }
+
+#[test]
+fn bench_times_the_observe_pipeline_without_touching_input() {
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "bench",
+            "-n",
+            "3",
+            "--provider",
+            "mock",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for step in [
+        "capture + redact",
+        "downscale",
+        "jpeg encode",
+        "observe (all three)",
+        "median",
+        "p95",
+    ] {
+        assert!(stdout.contains(step), "missing '{step}': {stdout}");
+    }
+    assert!(
+        stdout.contains("--roundtrip"),
+        "the opt-in is explained: {stdout}"
+    );
+    // The mock provider has no network: even with --roundtrip nothing is sent.
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "bench",
+            "-n",
+            "1",
+            "--provider",
+            "mock",
+            "--roundtrip",
+        ])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("skipped"));
+}
+
+#[test]
+fn replay_prints_a_table_from_a_log_file_and_complains_when_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("run.jsonl");
+    std::fs::write(
+        &log,
+        concat!(
+            r#"{"session":"s","ts_ms":1,"turn":1,"index":1,"action":"click","observe_ms":40,"transport_ms":300,"inference_ms":500,"dispatch_ms":120,"app_response_ms":200,"feedback_ms":50}"#,
+            "\n",
+            r#"{"session":"s","ts_ms":2,"turn":1,"index":2,"action":"type","dispatch_ms":8}"#,
+            "\n",
+            "garbage line\n"
+        ),
+    )
+    .unwrap();
+    for target in [log.clone(), dir.path().to_path_buf()] {
+        let out = bin().arg("replay").arg(&target).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}");
+        assert!(
+            stdout.contains("click") && stdout.contains("type"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("median") && stdout.contains("inference"),
+            "{stdout}"
+        );
+    }
+    let empty = tempfile::tempdir().unwrap();
+    let out = bin()
+        .arg("replay")
+        .env("XDG_STATE_HOME", empty.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("latency_log"));
+}
+
+#[test]
+fn a_run_with_the_latency_log_can_be_replayed() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin()
+        .env("XDG_STATE_HOME", state.path())
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--latency-log",
+            "--speed",
+            "fastest",
+            "--mouse-speed",
+            "0",
+            "--mock-script",
+        ])
+        .arg(script(dir.path()))
+        .arg("click and type")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ghosthand replay"));
+    let out = bin()
+        .env("XDG_STATE_HOME", state.path())
+        .arg("replay")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("click") && stdout.contains("type") && stdout.contains("dispatch"),
+        "{stdout}"
+    );
+    // Typed text is never in the log.
+    let log = std::fs::read_dir(state.path().join("ghosthand/runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(
+        !text.contains("\"hi\"") && !text.contains("text"),
+        "arguments must not be logged: {text}"
+    );
+}

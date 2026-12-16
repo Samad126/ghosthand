@@ -173,6 +173,31 @@ The model can then call `press_control {n: 2}` or `set_text {n: 3, text: "…"}`
 
 After a batch of actions Ghosthand waits for the screen to **settle**: the speed profile's short pause, then tiny captures every ~60 ms until two in a row match (one in `fastest`), capped by `agent.settle_max_ms`. A menu or page is shown finished instead of half drawn, and a static screen costs only a couple of polls. Constantly animating screens (video) simply hit the cap. The screenshot carries a faint **coordinate grid** with labelled lines (`agent.grid`, `agent.grid_step`; off with `grid = false`), which makes first-try clicks more accurate; the grid is added only to the picture sent to the model, never to change detection or to frames shown in the UI. Only the newest `agent.keep_images` screenshots stay in the conversation, so requests stay small.
 
+## Latency log, `replay` and `bench`
+
+Where does the time go? Turn on `agent.latency_log = true` (or pass `--latency-log`) and every action records six clocks, in milliseconds, to `~/.local/state/ghosthand/runs/<session>.jsonl` (override with `agent.latency_log_dir`):
+
+| clock | what it measures |
+|---|---|
+| `observe` | capturing, redacting and encoding the screenshot the model is looking at |
+| `transport` | sending the request until the model's stream is open |
+| `inference` | stream open until this action's tool call was complete |
+| `dispatch` | the executor running the action (pacing, mouse travel, the input itself) |
+| `app_response` | waiting for the screen to stop changing after the batch of actions |
+| `feedback` | producing the new screenshot (and controls list) for the model |
+
+`app_response` and `feedback` belong to a whole batch, so they appear on each action of that batch. Instant commands have only `dispatch`. The log holds **only the kind of action and the times**: no screenshots, no typed text, no coordinates; the file is mode 0600 and nothing is written unless you turn it on.
+
+```bash
+ghosthand run --latency-log "open the calculator and compute 17 * 23"
+ghosthand replay                 # newest run: a table per action, then median / p95 / max per clock
+ghosthand replay some.jsonl      # or a file, or a directory
+ghosthand bench                  # capture, downscale, JPEG encode, controls list; nothing is clicked or typed
+ghosthand bench --roundtrip      # also one real model request (sends ONE screenshot to your provider)
+```
+
+Benchmark a release build (`cargo build --release`): debug builds are an order of magnitude slower at image work (about 700 ms against about 40 ms for one observe on a development machine).
+
 ## Safety model
 
 This software drives your real keyboard and mouse. The defaults are conservative:
@@ -206,6 +231,7 @@ settle_max_ms = 1500          # wait at most this long for the screen to stop ch
 instant_commands = true       # "scroll down", "next tab", "open firefox" run without calling the model
 a11y = true                   # give the model a numbered list of the focused app's controls (AT-SPI)
 a11y_max_controls = 120       # most controls listed per screenshot
+latency_log = false           # write per-action timings to a local JSONL file (see `ghosthand replay`)
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]

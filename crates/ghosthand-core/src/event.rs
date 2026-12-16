@@ -43,6 +43,10 @@ pub enum Event {
         index: u64,
         action: Action,
         outcome: ActionOutcome,
+        /// What is known when the action ends (observe, transport, inference, dispatch). The
+        /// batch-level clocks arrive later and live in the latency log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timings: Option<crate::timing::Timings>,
     },
     /// A frame the agent looked at (only if the session asked for frames).
     Frame {

@@ -18,6 +18,7 @@ pub mod overlay;
 pub mod platform;
 pub mod safety;
 pub mod sse;
+pub mod timing;
 pub mod tools;
 
 pub use action::{Action, ActionOutcome, MouseButton};
