@@ -12,7 +12,9 @@ use ghosthand_core::action::Action;
 use ghosthand_core::config::SpeedProfile;
 use ghosthand_core::event::SessionState;
 use ghosthand_core::executor::Executor;
+use ghosthand_core::geometry::Rect;
 use ghosthand_core::model::ToolSpec;
+use ghosthand_core::monitors::{self, MonitorChoice, MonitorInfo};
 use ghosthand_core::overlay::{Overlay, OverlayItem};
 use ghosthand_core::safety::SafetyPolicy;
 use ghosthand_core::tools::{action_tools, parse_tool_call};
@@ -27,12 +29,22 @@ use uuid::Uuid;
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
+/// Which monitor the client is currently looking at.
+#[derive(Default)]
+struct ViewState {
+    resolved: bool,
+    /// `None` = the whole desktop.
+    active: Option<usize>,
+}
+
 pub struct McpServer {
     agent: Agent,
     executor: Arc<Executor>,
     overlay: Arc<dyn Overlay>,
     lock: AsyncMutex<()>,
     scale: Mutex<Scale>,
+    view: Mutex<ViewState>,
+    choice: MonitorChoice,
     sessions: Mutex<HashMap<Uuid, Session>>,
     max_image_side: u32,
 }
@@ -72,6 +84,8 @@ impl McpServer {
             overlay,
             lock: AsyncMutex::new(()),
             scale: Mutex::new(Scale::IDENTITY),
+            view: Mutex::new(ViewState::default()),
+            choice: cfg.agent.monitor.parse().unwrap_or_default(),
             sessions: Mutex::new(HashMap::new()),
             agent,
         })
@@ -221,39 +235,126 @@ impl McpServer {
         }
     }
 
+    /// Current monitors and the rectangle being viewed (resolved on first use, re-checked after).
+    fn current_view(&self) -> (Vec<MonitorInfo>, Rect) {
+        let platform = self.executor.platform();
+        let mons = platform.monitors().unwrap_or_default();
+        let mut v = self.view.lock().unwrap();
+        if !v.resolved {
+            v.active = monitors::resolve(self.choice, &mons, platform.cursor_position().ok());
+            v.resolved = true;
+        } else if let Some(i) = v.active {
+            if !mons.iter().any(|m| m.index == i) {
+                v.active = monitors::primary(&mons);
+            }
+        }
+        let rect = match v.active {
+            Some(i) => mons
+                .iter()
+                .find(|m| m.index == i)
+                .map_or_else(|| monitors::bounding(&mons), |m| m.rect),
+            None => monitors::bounding(&mons),
+        };
+        (mons, rect)
+    }
+
     async fn direct_action(&self, name: &str, args: Value) -> Value {
         let action = match parse_tool_call(name, &args) {
             Ok(a) => a,
             Err(e) => return tool_err(e.to_string()),
         };
         let _g = self.lock.lock().await;
+        let (mons, view) = self.current_view();
+
+        // Monitor tools are answered here, not by the executor.
+        let mut focus_shot = false;
+        match &action {
+            Action::ListMonitors => {
+                let viewing = self
+                    .view
+                    .lock()
+                    .unwrap()
+                    .active
+                    .map_or("all".to_string(), |i| (i + 1).to_string());
+                return tool_ok(vec![text(format!(
+                    "{}. Currently viewing: {viewing}",
+                    monitors::describe(&mons)
+                ))]);
+            }
+            Action::FocusMonitor { index } => {
+                match index
+                    .checked_sub(1)
+                    .filter(|i| mons.iter().any(|m| m.index == *i))
+                {
+                    None => {
+                        return tool_err(format!(
+                            "there is no monitor {index}. Monitors: {}",
+                            monitors::describe(&mons)
+                        ))
+                    }
+                    Some(i) => {
+                        self.view.lock().unwrap().active = Some(i);
+                        focus_shot = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        let (mons, view) = if focus_shot {
+            self.current_view()
+        } else {
+            (mons, view)
+        };
+
         let scale = *self.scale.lock().unwrap();
-        let real = scale.to_real(&action);
+        let real = if focus_shot {
+            Action::Screenshot { region: None }
+        } else {
+            scale.to_real(&action)
+        };
         let ex = self.executor.clone();
         let max_side = self.max_image_side;
-        let whole_shot = matches!(action, Action::Screenshot { region: None });
+        let whole_shot = focus_shot || matches!(action, Action::Screenshot { region: None });
+        let note_monitor = mons.len() > 1;
+        let focus_note = focus_shot.then(|| {
+            let active = self.view.lock().unwrap().active;
+            active.map_or(String::new(), |i| {
+                format!(
+                    "now viewing monitor {}; coordinates refer to this screenshot. ",
+                    i + 1
+                )
+            })
+        });
+        let localize_with = (mons.clone(), view, scale);
         let res =
             tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Option<Scale>), Error> {
                 if let Action::Screenshot { region } = &real {
-                    let frame = ex.capture(*region)?;
+                    let region = region.or(Some(view).filter(|v| v.width > 0));
+                    let frame = ex.capture(region)?;
                     let shown = frame.downscale(max_side);
                     let img = shown.to_jpeg(80)?;
-                    let scale = region.is_none().then(|| {
-                        Scale::new((frame.width, frame.height), (shown.width, shown.height))
-                    });
-                    let note = format!(
-                        "{}x{} screenshot (screen is {}x{})",
+                    let new_scale = (region == Some(view))
+                        .then(|| Scale::for_view(view, (shown.width, shown.height)));
+                    let mut note = focus_note.unwrap_or_default();
+                    note.push_str(&format!(
+                        "{}x{} screenshot (view is {}x{})",
                         shown.width, shown.height, frame.width, frame.height
-                    );
+                    ));
+                    if note_monitor && view.width > 0 && view.x > 0 {
+                        note.push_str(&format!(", desktop offset {},{}", view.x, view.y));
+                    }
                     return Ok((
                         vec![
                             text(note),
                             json!({"type": "image", "data": img.data, "mimeType": img.mime}),
                         ],
-                        scale,
+                        new_scale,
                     ));
                 }
                 let outcome = ex.execute(&real)?;
+                let (mons, view, scale) = localize_with;
+                let outcome =
+                    ghosthand_agent::localize_outcome(&real, outcome, &scale, &mons, view);
                 let mut content = vec![];
                 match (&outcome.data, &outcome.message) {
                     (Some(d), _) => content.push(text(d.to_string())),

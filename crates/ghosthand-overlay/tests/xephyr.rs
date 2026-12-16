@@ -270,5 +270,52 @@ fn overlay_end_to_end() {
             .all(|p| p[..3] == [255, 255, 255])),
         "something is still drawn after clear()"
     );
+
+    // --- regression: a monitor chosen *before* the bar has any text must still be honoured
+    // (the bar used to forget it while it was still hidden and fall back to the pointer's screen).
+    overlay
+        .draw(OverlayItem::Focus {
+            rect: Rect::new(0, 0, 300, 300),
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    overlay
+        .draw(OverlayItem::Bar {
+            text: "On the first monitor".into(),
+        })
+        .unwrap();
+    assert!(
+        wait_for(|| platform.capture(None).unwrap().pixel(100, 18)[..3] == [24, 24, 32]),
+        "bar ignored the monitor it was told to use"
+    );
+    assert_eq!(
+        platform.capture(None).unwrap().pixel(900, 36),
+        [255, 255, 255, 255],
+        "bar is only 720px wide, left-aligned on that monitor"
+    );
+    overlay.clear().unwrap();
+    assert!(wait_for(|| platform
+        .capture(None)
+        .unwrap()
+        .rgba
+        .chunks(4)
+        .all(|p| p[..3] == [255, 255, 255])));
+
+    // --- and nothing like a coloured screen border is ever drawn while the overlay is up
+    overlay
+        .draw(OverlayItem::Cursor {
+            at: Point::new(500, 300),
+        })
+        .unwrap();
+    overlay.set_stop_button(true).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let f = platform.capture(None).unwrap();
+    for (x, y) in [(2, 300), (SW - 3, 300), (500, 2), (500, SH - 3), (2, 2)] {
+        assert_eq!(
+            f.pixel(x, y),
+            [255, 255, 255, 255],
+            "unexpected pixels at the screen edge ({x},{y})"
+        );
+    }
     overlay.shutdown();
 }

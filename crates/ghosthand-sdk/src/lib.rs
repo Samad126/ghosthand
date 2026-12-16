@@ -161,6 +161,36 @@ impl Client {
         .await
     }
 
+    /// The connected monitors, left to right.
+    pub async fn monitors(&self) -> Result<Vec<ghosthand_core::monitors::MonitorInfo>> {
+        self.json(self.req(Method::GET, "/v1/monitors")).await
+    }
+
+    /// Screenshot of one monitor (`"2"`, `"primary"`, `"pointer"` or `"all"`); a region is relative to it.
+    pub async fn screenshot_monitor(
+        &self,
+        monitor: &str,
+        region: Option<Rect>,
+        jpeg: bool,
+    ) -> Result<EncodedImage> {
+        let mut q = vec![
+            ("format", if jpeg { "jpeg" } else { "png" }.to_string()),
+            ("monitor", monitor.to_string()),
+        ];
+        if let Some(r) = region {
+            q.push((
+                "region",
+                format!("{},{},{},{}", r.x, r.y, r.width, r.height),
+            ));
+        }
+        self.json(
+            self.req(Method::GET, "/v1/screen")
+                .query(&q)
+                .header("accept", "application/json"),
+        )
+        .await
+    }
+
     pub async fn action(&self, action: Action) -> Result<ActionOutcome> {
         self.action_confirmed(action, false).await
     }

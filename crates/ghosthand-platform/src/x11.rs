@@ -5,11 +5,13 @@ use crate::keys::{keysym_for_char, keysym_for_name};
 use ghosthand_core::action::MouseButton;
 use ghosthand_core::frame::Frame;
 use ghosthand_core::geometry::{Point, Rect, ScreenInfo};
+use ghosthand_core::monitors::{self, MonitorInfo};
 use ghosthand_core::platform::{Platform, WindowInfo};
 use ghosthand_core::{Error, Result};
 use std::sync::Mutex;
 use std::time::Duration;
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, MapState,
     BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
@@ -34,6 +36,63 @@ struct Keymap {
     min: u8,
     per: usize,
     syms: Vec<u32>,
+}
+
+/// Ask the X server which monitors exist (RandR 1.5). Falls back to one monitor covering the
+/// whole screen when RandR is unavailable or reports nothing.
+pub fn detect_monitors(conn: &RustConnection, root: u32, screen: (u32, u32)) -> Vec<MonitorInfo> {
+    let whole = || {
+        vec![MonitorInfo {
+            index: 0,
+            name: "screen".into(),
+            rect: Rect::new(0, 0, screen.0, screen.1),
+            primary: true,
+        }]
+    };
+    let Ok(cookie) = conn.randr_get_monitors(root, true) else {
+        return whole();
+    };
+    let Ok(reply) = cookie.reply() else {
+        return whole();
+    };
+    let list: Vec<MonitorInfo> = reply
+        .monitors
+        .iter()
+        .map(|m| {
+            let name = conn
+                .get_atom_name(m.name)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+                .unwrap_or_else(|| "monitor".into());
+            MonitorInfo {
+                index: 0,
+                name,
+                rect: Rect::new(m.x as i32, m.y as i32, m.width as u32, m.height as u32),
+                primary: m.primary,
+            }
+        })
+        .collect();
+    let list = monitors::normalize(list);
+    if list.is_empty() {
+        whole()
+    } else {
+        list
+    }
+}
+
+/// Monitors of the display `display` (or `$DISPLAY`), using a short-lived connection.
+pub fn query_monitors(display: Option<&str>) -> Result<Vec<MonitorInfo>> {
+    let (conn, n) = RustConnection::connect(display).map_err(xerr)?;
+    let screen = conn.setup().roots[n].clone();
+    Ok(detect_monitors(
+        &conn,
+        screen.root,
+        (
+            screen.width_in_pixels as u32,
+            screen.height_in_pixels as u32,
+        ),
+    ))
 }
 
 pub struct X11Platform {
@@ -329,6 +388,14 @@ impl Platform for X11Platform {
             width: self.width as u32,
             height: self.height as u32,
         })
+    }
+
+    fn monitors(&self) -> Result<Vec<MonitorInfo>> {
+        Ok(detect_monitors(
+            &self.conn,
+            self.root,
+            (self.width as u32, self.height as u32),
+        ))
     }
 
     fn capture(&self, region: Option<Rect>) -> Result<Frame> {

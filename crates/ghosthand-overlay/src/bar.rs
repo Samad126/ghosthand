@@ -32,7 +32,15 @@ pub fn stop_rect() -> Rect {
 
 /// Where the bar window sits on a screen of the given width.
 pub fn position(screen_w: u32) -> (i32, i32) {
-    (((screen_w as i32 - W as i32) / 2).max(0), TOP_MARGIN)
+    position_on(Rect::new(0, 0, screen_w, 0))
+}
+
+/// Where the bar window sits when centred at the top of `monitor` (never off its left edge).
+pub fn position_on(monitor: Rect) -> (i32, i32) {
+    (
+        monitor.x + ((monitor.width as i32 - W as i32) / 2).max(0),
+        monitor.y + TOP_MARGIN,
+    )
 }
 
 fn paint(c: Color) -> Paint<'static> {
@@ -179,6 +187,8 @@ enum Cmd {
     Text(String),
     Listening(bool),
     Stop(bool),
+    /// Put the bar on this monitor (`None` = follow the mouse pointer).
+    Place(Option<Rect>),
     Quit,
 }
 
@@ -213,6 +223,11 @@ impl TopBar {
         let _ = self.tx.send(Cmd::Listening(on));
     }
 
+    /// Keep the bar on this monitor until it hides; `None` makes it follow the pointer again.
+    pub fn place_on(&self, monitor: Option<Rect>) {
+        let _ = self.tx.send(Cmd::Place(monitor));
+    }
+
     pub fn set_stop_visible(&self, on: bool) {
         let _ = self.tx.send(Cmd::Stop(on));
     }
@@ -233,8 +248,9 @@ fn run(
     on_stop: Arc<Mutex<Option<StopCallback>>>,
 ) -> Result<()> {
     let mut st = BarState::default();
-    let (x, y) = position(surf.screen.0);
-    surf.move_to(x, y)?;
+    let mut placed: Option<Rect> = None;
+    let mut last_pos = (i32::MIN, i32::MIN);
+    let mut was_visible = false;
     let mut dirty = false;
     let started = Instant::now();
     let quit = AtomicBool::new(false);
@@ -255,6 +271,7 @@ fn run(
                         Cmd::Text(t) => st.text = t,
                         Cmd::Listening(l) => st.listening = l,
                         Cmd::Stop(s) => st.stop = s,
+                        Cmd::Place(r) => placed = r,
                         Cmd::Quit => quit.store(true, Ordering::SeqCst),
                     }
                 }
@@ -270,12 +287,35 @@ fn run(
         if dirty {
             dirty = false;
             if st.visible() {
+                // Centre on the chosen monitor, or the one the pointer is on. Re-read on every
+                // repaint so docking/undocking and moving between screens just work.
+                let monitor = placed.unwrap_or_else(|| {
+                    let mons = surf.monitors();
+                    surf.pointer()
+                        .and_then(|p| ghosthand_core::monitors::monitor_at(&mons, p))
+                        .or_else(|| ghosthand_core::monitors::primary(&mons))
+                        .and_then(|i| mons.iter().find(|m| m.index == i).map(|m| m.rect))
+                        .unwrap_or(Rect::new(0, 0, surf.screen.0, surf.screen.1))
+                });
+                let pos = position_on(monitor);
+                if pos != last_pos {
+                    surf.move_to(pos.0, pos.1)?;
+                    last_pos = pos;
+                }
                 let pulse = (started.elapsed().as_secs_f32() * 1.1) % 1.0;
                 surf.present(&render(&st, pulse))?;
                 surf.set_input(&if st.stop { vec![stop_rect()] } else { vec![] })?;
                 surf.show()?;
+                was_visible = true;
             } else {
                 surf.hide()?;
+                // Forget the monitor only after the bar has really been shown and is now going
+                // away; a placement that arrives *before* the first text must survive.
+                if was_visible {
+                    placed = None;
+                    last_pos = (i32::MIN, i32::MIN);
+                }
+                was_visible = false;
             }
         }
         for ev in surf.events()? {
@@ -342,6 +382,22 @@ mod tests {
         assert_ne!(a.data(), b.data());
         assert!(s.visible());
         assert!(!BarState::default().visible());
+    }
+
+    #[test]
+    fn bar_centres_on_the_given_monitor() {
+        // second monitor of a 3840-wide desktop
+        assert_eq!(
+            position_on(Rect::new(1920, 0, 1920, 1080)),
+            (1920 + 600, TOP_MARGIN)
+        );
+        assert_eq!(position_on(Rect::new(0, 0, 1920, 1080)), (600, TOP_MARGIN));
+        // a monitor narrower than the bar: pinned to its left edge, not the neighbour's
+        assert_eq!(position_on(Rect::new(1000, 30, 500, 400)).0, 1000);
+        assert_eq!(
+            position_on(Rect::new(-1280, 0, 1280, 1024)),
+            (-1280 + 280, TOP_MARGIN)
+        );
     }
 
     #[test]

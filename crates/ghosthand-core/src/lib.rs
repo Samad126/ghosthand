@@ -11,6 +11,7 @@ pub mod frame;
 pub mod geometry;
 pub mod mock;
 pub mod model;
+pub mod monitors;
 pub mod overlay;
 pub mod platform;
 pub mod safety;

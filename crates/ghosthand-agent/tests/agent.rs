@@ -427,3 +427,282 @@ async fn steering_cuts_a_long_wait_short() {
         .collect();
     assert!(all.contains("User update: new plan"), "{all}");
 }
+
+// ------------------------------------------------------------------ multi-monitor
+
+use ghosthand_core::geometry::Rect;
+use ghosthand_core::platform::WindowInfo;
+
+/// A 2000x600 desktop made of two 1000x600 monitors side by side.
+fn dual() -> Arc<MockPlatform> {
+    let m = Arc::new(MockPlatform::new(2000, 600));
+    m.set_monitors(vec![
+        Rect::new(0, 0, 1000, 600),
+        Rect::new(1000, 0, 1000, 600),
+    ]);
+    m
+}
+
+fn first_image_dims(p: &MockProvider) -> (u32, u32) {
+    let req = &p.requests()[0];
+    let img = req.messages[0]
+        .content
+        .iter()
+        .find_map(|b| {
+            if let ContentBlock::Image { image } = b {
+                Some(image.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    (img.width, img.height)
+}
+
+fn run_with(
+    mock: &Arc<MockPlatform>,
+    monitor: &str,
+    turns: Vec<Turn>,
+) -> (Arc<MockProvider>, ghosthand_agent::Session) {
+    let provider = Arc::new(MockProvider::new(turns));
+    let mut cfg = fast_config();
+    cfg.agent.monitor = monitor.into();
+    let s = Agent::new(mock.clone(), provider.clone(), cfg).start("t", StartOptions::default());
+    (provider, s)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_monitor_is_captured_alone_and_clicks_land_on_it() {
+    let mock = dual();
+    let (p, s) = run_with(
+        &mock,
+        "2",
+        vec![
+            turn("", vec![call("click", json!({"x": 10, "y": 20}))]),
+            turn("done", vec![]),
+        ],
+    );
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert_eq!(first_image_dims(&p), (1000, 600), "only monitor 2 is shown");
+    // (10,20) on monitor 2 is (1010,20) on the desktop.
+    assert!(
+        mock.calls().contains(&Call::Move(Point::new(1010, 20))),
+        "{:?}",
+        mock.calls()
+    );
+    let first_text: String = p.requests()[0].messages[0]
+        .content
+        .iter()
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        first_text.contains("Monitors: 1: MOCK-1")
+            && first_text.contains("You are viewing monitor 2"),
+        "{first_text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_follows_the_monitor_the_pointer_is_on() {
+    let mock = dual();
+    mock.mouse_move(Point::new(1500, 100)).unwrap();
+    let (p, s) = run_with(
+        &mock,
+        "pointer",
+        vec![
+            turn("", vec![call("click", json!({"x": 5, "y": 5}))]),
+            turn("done", vec![]),
+        ],
+    );
+    finish(&s).await;
+    assert!(mock.calls().contains(&Call::Move(Point::new(1005, 5))));
+    assert_eq!(first_image_dims(&p), (1000, 600));
+
+    let mock = dual(); // pointer at 0,0 => monitor 1
+    let (_, s) = run_with(
+        &mock,
+        "pointer",
+        vec![
+            turn("", vec![call("click", json!({"x": 5, "y": 5}))]),
+            turn("done", vec![]),
+        ],
+    );
+    finish(&s).await;
+    assert!(mock.calls().contains(&Call::Move(Point::new(5, 5))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focus_monitor_switches_what_the_model_sees_and_where_it_clicks() {
+    let mock = dual();
+    let (p, s) = run_with(
+        &mock,
+        "1",
+        vec![
+            turn("", vec![call("focus_monitor", json!({"index": 2}))]),
+            turn(
+                "",
+                vec![
+                    call("click", json!({"x": 10, "y": 20})),
+                    call("focus_monitor", json!({"index": 9})),
+                ],
+            ),
+            turn("done", vec![]),
+        ],
+    );
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert!(
+        mock.calls().contains(&Call::Move(Point::new(1010, 20))),
+        "click after focus must land on monitor 2"
+    );
+    // The focus result carries a fresh screenshot and says which monitor it is.
+    let reqs = p.requests();
+    let blocks = &reqs[1].messages.last().unwrap().content;
+    let has_image_result = blocks.iter().any(|b| matches!(b, ContentBlock::ToolResult { content, is_error: false, .. }
+        if content.iter().any(|c| matches!(c, ContentBlock::Image { .. }))
+            && content.iter().any(|c| matches!(c, ContentBlock::Text { text } if text.contains("now viewing monitor 2")))));
+    assert!(has_image_result, "{blocks:?}");
+    // A monitor that does not exist is a recoverable error listing the real ones.
+    let blocks = &reqs[2].messages.last().unwrap().content;
+    assert!(blocks.iter().any(|b| matches!(b, ContentBlock::ToolResult { is_error: true, content, .. }
+        if matches!(&content[0], ContentBlock::Text { text } if text.contains("no monitor 9") && text.contains("MOCK-2")))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_shows_the_whole_desktop_downscaled() {
+    let mock = dual();
+    let (p, s) = run_with(
+        &mock,
+        "all",
+        vec![
+            turn("", vec![call("click", json!({"x": 640, "y": 100}))]),
+            turn("done", vec![]),
+        ],
+    );
+    finish(&s).await;
+    // 2000x600 shown at 1280 wide: (640,100) is the desktop point (1000,156).
+    assert_eq!(first_image_dims(&p).0, 1280);
+    assert!(
+        mock.calls().contains(&Call::Move(Point::new(1000, 156))),
+        "{:?}",
+        mock.calls()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_and_pointer_are_reported_in_screenshot_coordinates() {
+    let mock = dual();
+    mock.set_windows(vec![
+        WindowInfo {
+            id: 1,
+            title: "left".into(),
+            class: "a".into(),
+            rect: Rect::new(100, 50, 200, 100),
+            active: false,
+        },
+        WindowInfo {
+            id: 2,
+            title: "right".into(),
+            class: "b".into(),
+            rect: Rect::new(1100, 50, 200, 100),
+            active: true,
+        },
+    ]);
+    mock.mouse_move(Point::new(1250, 300)).unwrap();
+    let (p, s) = run_with(
+        &mock,
+        "2",
+        vec![
+            turn(
+                "",
+                vec![
+                    call("list_windows", json!({})),
+                    call("cursor_position", json!({})),
+                ],
+            ),
+            turn("done", vec![]),
+        ],
+    );
+    finish(&s).await;
+    let reqs = p.requests();
+    let results: Vec<String> = reqs[1]
+        .messages
+        .last()
+        .unwrap()
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult { content, .. } => content.iter().find_map(|c| {
+                if let ContentBlock::Text { text } = c {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        })
+        .collect();
+    let wins: serde_json::Value = serde_json::from_str(&results[0]).unwrap();
+    // The right window is at 100,50 in monitor 2's screenshot; the left one is on the other monitor.
+    assert_eq!(
+        wins[1]["rect"],
+        json!({"x": 100, "y": 50, "width": 200, "height": 100})
+    );
+    assert_eq!(
+        (
+            wins[1]["monitor"].as_i64(),
+            wins[1]["on_viewed_monitor"].as_bool()
+        ),
+        (Some(2), Some(true))
+    );
+    assert_eq!(
+        (
+            wins[0]["monitor"].as_i64(),
+            wins[0]["on_viewed_monitor"].as_bool()
+        ),
+        (Some(1), Some(false))
+    );
+    let cur: serde_json::Value = serde_json::from_str(&results[1]).unwrap();
+    assert_eq!(
+        (
+            cur["x"].as_i64(),
+            cur["y"].as_i64(),
+            cur["monitor"].as_i64()
+        ),
+        (Some(250), Some(300), Some(2))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_monitor_falls_back_to_primary_and_single_monitor_setups_are_unchanged() {
+    let mock = dual();
+    let (p, s) = run_with(&mock, "7", vec![turn("done", vec![])]);
+    finish(&s).await;
+    assert_eq!(
+        first_image_dims(&p),
+        (1000, 600),
+        "fell back to the primary monitor"
+    );
+
+    // One monitor: no monitor chatter in the prompt.
+    let single = Arc::new(MockPlatform::new(400, 300));
+    let (p, s) = run_with(&single, "pointer", vec![turn("done", vec![])]);
+    finish(&s).await;
+    let txt: String = p.requests()[0].messages[0]
+        .content
+        .iter()
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!txt.contains("Monitors:"), "{txt}");
+}

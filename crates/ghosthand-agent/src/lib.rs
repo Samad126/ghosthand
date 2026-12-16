@@ -23,6 +23,7 @@ use ghosthand_core::geometry::{Point, Rect};
 use ghosthand_core::model::{
     ContentBlock, Message, ModelChunk, ModelProvider, ModelRequest, StopReason,
 };
+use ghosthand_core::monitors::{self, MonitorChoice, MonitorInfo};
 use ghosthand_core::overlay::{NullOverlay, Overlay, OverlayItem};
 use ghosthand_core::platform::Platform;
 use ghosthand_core::safety::SafetyPolicy;
@@ -116,6 +117,14 @@ impl Agent {
             emit_frames: opts.emit_frames,
             max_steps: opts.max_steps.unwrap_or(self.config.agent.max_steps),
             scale: Scale::IDENTITY,
+            choice: self.config.agent.monitor.parse().unwrap_or_else(|e| {
+                tracing::warn!("{e}; using the monitor under the pointer");
+                MonitorChoice::Pointer
+            }),
+            monitors: vec![],
+            active: None,
+            view: Rect::default(),
+            shown_focus: None,
             last_frame: None,
             last_cursor: None,
             pending: vec![],
@@ -155,6 +164,12 @@ struct Runner {
     emit_frames: bool,
     max_steps: u32,
     scale: Scale,
+    choice: MonitorChoice,
+    monitors: Vec<MonitorInfo>,
+    /// Monitor being viewed; `None` = the whole desktop.
+    active: Option<usize>,
+    view: Rect,
+    shown_focus: Option<Rect>,
     last_frame: Option<Frame>,
     last_cursor: Option<Point>,
     pending: Vec<String>,
@@ -287,6 +302,11 @@ impl Runner {
     async fn observe(&mut self, region: Option<Rect>) -> Result<(EncodedImage, bool, (u32, u32))> {
         let max_side = self.cfg.agent.max_image_side;
         let quality = self.cfg.agent.jpeg_quality;
+        if region.is_none() {
+            self.update_view(false).await;
+        }
+        let region = region.or(Some(self.view).filter(|v| v.width > 0));
+        let whole_view = region == Some(self.view);
         let (img, shown, real) = self
             .blocking(move |ex| {
                 let frame = ex.capture(region)?;
@@ -297,8 +317,8 @@ impl Runner {
             })
             .await?;
         let mut changed = true;
-        if region.is_none() {
-            self.scale = Scale::new(real, (shown.width, shown.height));
+        if whole_view {
+            self.scale = Scale::for_view(self.view, (shown.width, shown.height));
             changed = self
                 .last_frame
                 .as_ref()
@@ -306,9 +326,76 @@ impl Runner {
             self.last_frame = Some(shown);
         }
         if self.emit_frames {
-            self.shared.emit(Event::Frame { image: img.clone() });
+            self.shared.emit(Event::Frame {
+                image: img.clone(),
+                view: whole_view.then_some(self.view),
+            });
         }
         Ok((img, changed, real))
+    }
+
+    /// Re-read the monitor layout (handles docking/undocking) and settle on the viewed area.
+    /// `initial` resolves the configured choice (pointer/primary/N/all); later calls keep the
+    /// current monitor unless it disappeared.
+    async fn update_view(&mut self, initial: bool) {
+        let Ok((mons, pointer)) = self
+            .blocking(|ex| {
+                let m = ex.platform().monitors()?;
+                Ok((m, ex.platform().cursor_position().ok()))
+            })
+            .await
+        else {
+            return;
+        };
+        if mons.is_empty() {
+            return;
+        }
+        if initial {
+            self.active = monitors::resolve(self.choice, &mons, pointer);
+        } else if let Some(i) = self.active {
+            if !mons.iter().any(|m| m.index == i) {
+                self.active = monitors::primary(&mons);
+            }
+        }
+        self.view = match self.active {
+            Some(i) => mons
+                .iter()
+                .find(|m| m.index == i)
+                .map_or_else(|| monitors::bounding(&mons), |m| m.rect),
+            None => monitors::bounding(&mons),
+        };
+        self.monitors = mons;
+        // Keep the top bar on the monitor we are working on (the primary one when viewing all).
+        let focus = self
+            .active
+            .or_else(|| monitors::primary(&self.monitors))
+            .and_then(|i| self.monitors.iter().find(|m| m.index == i))
+            .map(|m| m.rect);
+        if let Some(rect) = focus {
+            if self.shown_focus != Some(rect) {
+                self.shown_focus = Some(rect);
+                let _ = self.executor.overlay().draw(OverlayItem::Focus { rect });
+            }
+        }
+    }
+
+    /// Sentence telling the model about the monitor layout (empty for a single monitor).
+    fn monitor_note(&self) -> String {
+        if self.monitors.len() < 2 {
+            return String::new();
+        }
+        let viewing = match self.active {
+            Some(i) => format!("You are viewing monitor {}.", i + 1),
+            None => "You are viewing all monitors at once as a single wide image.".to_string(),
+        };
+        format!(
+            " Monitors: {}. {viewing} Use focus_monitor to look at a different one.",
+            monitors::describe(&self.monitors)
+        )
+    }
+
+    fn localize(&self, action: &Action, o: ActionOutcome) -> ActionOutcome {
+        localize_outcome(action, o, &self.scale, &self.monitors, self.view)
     }
 
     /// Sleep for `ms` (max 10 s). `Ok(true)` if a user message cut it short, `Err(reason)` on stop.
@@ -385,6 +472,43 @@ impl Runner {
                 Ok(false) => Ok(ActionOutcome::ok()),
                 Err(reason) => return ToolEnd::Abort(reason),
             }
+        } else if let Action::FocusMonitor { index } = &action {
+            self.update_view(false).await;
+            match index
+                .checked_sub(1)
+                .filter(|i| self.monitors.iter().any(|m| m.index == *i))
+            {
+                None => Ok(ActionOutcome::err(format!(
+                    "there is no monitor {index}. Monitors: {}",
+                    monitors::describe(&self.monitors)
+                ))),
+                Some(i) => {
+                    self.active = Some(i);
+                    match self.observe(None).await {
+                        Ok((img, _, _)) => {
+                            let m = &self.monitors[i];
+                            Ok(ActionOutcome::msg(format!(
+                                "now viewing monitor {} ({} {}×{}); coordinates refer to this screenshot",
+                                i + 1,
+                                m.name,
+                                m.rect.width,
+                                m.rect.height
+                            ))
+                            .with_image(img))
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+        } else if matches!(action, Action::ListMonitors) {
+            self.update_view(false).await;
+            let viewing = self
+                .active
+                .map_or("all".to_string(), |i| (i + 1).to_string());
+            Ok(ActionOutcome::msg(format!(
+                "{}. Currently viewing: {viewing}",
+                monitors::describe(&self.monitors)
+            )))
         } else if let Action::Screenshot { region } = &action {
             // Whole-screen shots refresh the coordinate mapping; crops are read-only detail views.
             let region = region.map(|_| match &real_action {
@@ -404,6 +528,7 @@ impl Runner {
             self.blocking(move |ex| ex.execute(&a)).await
         };
 
+        let result = result.map(|o| self.localize(&real_action, o));
         match result {
             Ok(outcome) => {
                 if real_action.is_mutating() {
@@ -445,13 +570,15 @@ impl Runner {
     }
 
     async fn run_inner(&mut self) -> Result<Outcome> {
+        self.update_view(true).await;
         let (img, _, real) = self.observe(None).await?;
+        let note = self.monitor_note();
         let mut history: Vec<Message> = vec![Message {
             role: ghosthand_core::model::Role::User,
             content: vec![
                 ContentBlock::text(self.task.clone()),
                 ContentBlock::text(format!(
-                    "The screen is {}x{} pixels; the screenshot is {}x{}. Coordinates refer to the screenshot.",
+                    "The view is {}x{} pixels; the screenshot is {}x{}. Coordinates refer to the screenshot.{note}",
                     real.0, real.1, img.width, img.height
                 )),
                 ContentBlock::Image { image: img },
@@ -717,4 +844,45 @@ fn tail(s: &str, n: usize) -> String {
     } else {
         format!("…{}", one.chars().skip(count - n).collect::<String>())
     }
+}
+
+/// Rewrite desktop-coordinate answers (window list, pointer position) into the coordinates of the
+/// screenshot the model is looking at, and say which monitor things are on.
+pub fn localize_outcome(
+    action: &Action,
+    mut o: ActionOutcome,
+    scale: &Scale,
+    monitors: &[MonitorInfo],
+    view: Rect,
+) -> ActionOutcome {
+    let Some(data) = o.data.take() else { return o };
+    let which = |r: Rect| monitors::monitor_at(monitors, r.center()).map(|i| i + 1);
+    o.data = Some(match action {
+        Action::ListWindows => {
+            let wins: Vec<ghosthand_core::platform::WindowInfo> =
+                serde_json::from_value(data).unwrap_or_default();
+            serde_json::Value::Array(
+                wins.into_iter()
+                    .map(|w| {
+                        serde_json::json!({
+                            "id": w.id, "title": w.title, "class": w.class, "active": w.active,
+                            "rect": scale.rect_to_shown(w.rect),
+                            "monitor": which(w.rect),
+                            "on_viewed_monitor": view.intersect(&w.rect).is_some(),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        Action::CursorPosition => {
+            let (x, y) = (
+                data["x"].as_i64().unwrap_or(0) as i32,
+                data["y"].as_i64().unwrap_or(0) as i32,
+            );
+            let p = scale.to_shown(Point::new(x, y));
+            serde_json::json!({"x": p.x, "y": p.y, "monitor": monitors::monitor_at(monitors, Point::new(x, y)).map(|i| i + 1)})
+        }
+        _ => data,
+    });
+    o
 }

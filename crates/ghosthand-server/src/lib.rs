@@ -29,6 +29,7 @@ use ghosthand_core::event::Event;
 use ghosthand_core::executor::{AutoConfirm, Executor};
 use ghosthand_core::frame::EncodedImage;
 use ghosthand_core::geometry::Rect;
+use ghosthand_core::monitors::{self, MonitorChoice};
 use ghosthand_core::overlay::Overlay;
 use ghosthand_core::platform::Platform;
 use ghosthand_core::safety::SafetyPolicy;
@@ -260,6 +261,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/config", get(config))
         .route("/v1/screen", get(screen))
         .route("/v1/screen/info", get(screen_info))
+        .route("/v1/monitors", get(list_monitors))
         .route("/v1/actions", post(action))
         .route("/v1/actions/batch", post(batch))
         .route("/v1/windows", get(windows))
@@ -330,6 +332,8 @@ struct ScreenQuery {
     format: Option<String>,
     max_side: Option<u32>,
     quality: Option<u8>,
+    /// A monitor number (from 1), `primary`, `pointer` or `all`. With it, `region` is relative to that monitor.
+    monitor: Option<String>,
 }
 
 fn parse_region(s: &str) -> Result<Rect, Error> {
@@ -365,6 +369,42 @@ async fn screen(
     }
     let ex = st.strict.clone();
     let (max_side, quality) = (q.max_side.unwrap_or(0), q.quality.unwrap_or(80));
+    // Resolve `monitor` to a desktop rectangle; a `region` is then relative to that monitor.
+    let monitor_rect = match q.monitor.as_deref() {
+        None => None,
+        Some(m) => {
+            let choice: MonitorChoice = m.parse().map_err(Error::InvalidAction)?;
+            let p = st.platform.clone();
+            let (mons, pointer) =
+                tokio::task::spawn_blocking(move || (p.monitors(), p.cursor_position().ok()))
+                    .await
+                    .map_err(|e| Error::Other(e.to_string()))?;
+            let mons = mons?;
+            if let MonitorChoice::Index(i) = choice {
+                if !mons.iter().any(|x| x.index == i) {
+                    return Err(Error::InvalidAction(format!(
+                        "there is no monitor {}; monitors: {}",
+                        i + 1,
+                        monitors::describe(&mons)
+                    ))
+                    .into());
+                }
+            }
+            Some(match monitors::resolve(choice, &mons, pointer) {
+                Some(i) => mons
+                    .iter()
+                    .find(|x| x.index == i)
+                    .map(|x| x.rect)
+                    .unwrap_or_default(),
+                None => monitors::bounding(&mons),
+            })
+        }
+    };
+    let region = match (monitor_rect, region) {
+        (Some(m), Some(r)) => Some(Rect::new(m.x + r.x, m.y + r.y, r.width, r.height)),
+        (Some(m), None) => Some(m),
+        (None, r) => r,
+    };
     let _g = st.direct_lock.lock().await;
     let img: EncodedImage = tokio::task::spawn_blocking(move || {
         let f = ex.capture(region)?.downscale(max_side);
@@ -388,8 +428,26 @@ async fn screen(
         .header(header::CONTENT_TYPE, img.mime)
         .header("x-image-width", img.width)
         .header("x-image-height", img.height)
+        .header(
+            "x-image-origin",
+            format!(
+                "{},{}",
+                region.map_or(0, |r| r.x),
+                region.map_or(0, |r| r.y)
+            ),
+        )
         .body(Body::from(bytes))
         .unwrap())
+}
+
+async fn list_monitors(
+    State(st): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<ghosthand_core::monitors::MonitorInfo>>> {
+    let p = st.platform.clone();
+    let m = tokio::task::spawn_blocking(move || p.monitors())
+        .await
+        .map_err(|e| Error::Other(e.to_string()))??;
+    Ok(Json(m))
 }
 
 async fn screen_info(

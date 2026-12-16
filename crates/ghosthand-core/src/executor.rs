@@ -346,6 +346,13 @@ impl Executor {
                 let p = self.platform.cursor_position()?;
                 Ok(ActionOutcome::ok().with_data(json!({"x": p.x, "y": p.y})))
             }
+            Action::ListMonitors => {
+                let m = self.platform.monitors()?;
+                Ok(ActionOutcome::ok().with_data(serde_json::to_value(m)?))
+            }
+            Action::FocusMonitor { index } => Ok(ActionOutcome::msg(format!(
+                "monitor {index} selected (takes effect for screenshots in an agent session or MCP server)"
+            ))),
             Action::ListWindows => {
                 let w = self.platform.list_windows()?;
                 Ok(ActionOutcome::ok().with_data(serde_json::to_value(w)?))

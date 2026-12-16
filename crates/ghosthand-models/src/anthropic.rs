@@ -257,7 +257,10 @@ mod tests {
             b["messages"][2]["content"][0]["content"][0]["source"]["media_type"],
             "image/jpeg"
         );
-        assert_eq!(b["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(
+            b["tools"].as_array().unwrap().len(),
+            ghosthand_core::tools::action_tools().len()
+        );
         assert!(b["tools"][0]["input_schema"]["type"] == "object");
     }
 

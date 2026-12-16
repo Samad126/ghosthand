@@ -94,6 +94,9 @@ async fn direct_control_surface() {
         .await
         .unwrap();
     assert_eq!(items.len(), 2);
+    assert_eq!(c.monitors().await.unwrap().len(), 1);
+    let mon = c.screenshot_monitor("1", None, false).await.unwrap();
+    assert_eq!(mon.width, 160);
     assert!(c.windows().await.unwrap().is_empty());
     c.set_clipboard("clip").await.unwrap();
     assert_eq!(c.clipboard().await.unwrap(), "clip");

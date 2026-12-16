@@ -33,6 +33,7 @@ pub struct Surface {
     pub w: u32,
     pub h: u32,
     pub screen: (u32, u32),
+    root: u32,
     mapped: bool,
     last: Option<Vec<u8>>,
 }
@@ -127,6 +128,7 @@ impl Surface {
                 screen.width_in_pixels as u32,
                 screen.height_in_pixels as u32,
             ),
+            root: screen.root,
             mapped: false,
             last: None,
         })
@@ -233,6 +235,17 @@ impl Surface {
             self.conn.flush().map_err(xe)?;
         }
         Ok(())
+    }
+
+    /// Where the real mouse pointer is.
+    pub fn pointer(&self) -> Option<ghosthand_core::Point> {
+        let r = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        Some(ghosthand_core::Point::new(r.root_x as i32, r.root_y as i32))
+    }
+
+    /// The monitors right now (re-read each time so docking/undocking is picked up).
+    pub fn monitors(&self) -> Vec<ghosthand_core::monitors::MonitorInfo> {
+        ghosthand_platform::x11::detect_monitors(&self.conn, self.root, self.screen)
     }
 
     pub fn is_shown(&self) -> bool {

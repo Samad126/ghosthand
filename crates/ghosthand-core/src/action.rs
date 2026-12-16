@@ -65,6 +65,12 @@ pub enum Action {
         region: Option<Rect>,
     },
     CursorPosition,
+    /// List the connected monitors.
+    ListMonitors,
+    /// Switch which monitor the screenshots show (1-based). Handled by the agent / MCP server.
+    FocusMonitor {
+        index: usize,
+    },
     ListWindows,
     FocusWindow {
         id: u64,
@@ -101,6 +107,8 @@ impl Action {
             Action::Wait { .. } => "wait",
             Action::Screenshot { .. } => "screenshot",
             Action::CursorPosition => "cursor_position",
+            Action::ListMonitors => "list_monitors",
+            Action::FocusMonitor { .. } => "focus_monitor",
             Action::ListWindows => "list_windows",
             Action::FocusWindow { .. } => "focus_window",
             Action::ClipboardGet => "clipboard_get",
@@ -118,6 +126,8 @@ impl Action {
             self,
             Action::Screenshot { .. }
                 | Action::CursorPosition
+                | Action::ListMonitors
+                | Action::FocusMonitor { .. }
                 | Action::ListWindows
                 | Action::ClipboardGet
                 | Action::Wait { .. }

@@ -6,7 +6,7 @@ use ghosthand_core::action::Action;
 use ghosthand_core::config::{Config, ProviderKind, SpeedProfile};
 use ghosthand_core::executor::Confirmer;
 use ghosthand_core::model::ModelProvider;
-use ghosthand_core::overlay::{Color, NullOverlay, Overlay};
+use ghosthand_core::overlay::{NullOverlay, Overlay};
 use ghosthand_core::platform::Platform;
 use ghosthand_models::MockProvider;
 use ghosthand_overlay::X11Overlay;
@@ -57,6 +57,9 @@ pub struct ModelOpts {
     pub mouse_speed: Option<f32>,
     #[arg(long)]
     pub max_steps: Option<u32>,
+    /// Which monitor to work on: pointer (default), primary, all, or a number from 1 (see `ghosthand monitors`)
+    #[arg(long)]
+    pub monitor: Option<String>,
     /// Do not draw the on-screen overlay
     #[arg(long)]
     pub no_overlay: bool,
@@ -90,6 +93,12 @@ pub fn load_config(common: &CommonOpts, m: &ModelOpts) -> Result<Config> {
     }
     if let Some(v) = m.max_steps {
         cfg.agent.max_steps = v;
+    }
+    if let Some(mon) = &m.monitor {
+        // Validate early so a typo is an error, not a silent fallback.
+        mon.parse::<ghosthand_core::monitors::MonitorChoice>()
+            .map_err(|e| anyhow!("{e}"))?;
+        cfg.agent.monitor = mon.clone();
     }
     if m.no_overlay {
         cfg.agent.show_overlay = false;
@@ -213,11 +222,10 @@ impl Guards {
         }
     }
 
-    /// Show/hide the Stop button and the "agent is working" frame.
+    /// Show/hide the Stop button in the top bar.
     pub fn set_active(&self, active: bool) {
         if let Some(o) = &self.x11 {
             let _ = o.set_stop_button(active);
-            let _ = o.set_active_frame(active.then_some(Color::ACCENT));
         }
     }
 }

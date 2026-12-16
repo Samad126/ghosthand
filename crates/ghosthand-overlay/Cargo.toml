@@ -7,14 +7,13 @@ license.workspace = true
 
 [dependencies]
 ghosthand-core.workspace = true
+ghosthand-platform = { path = "../ghosthand-platform" }
 ab_glyph = "0.2"
 font8x8 = "0.3"
 tiny-skia = "0.11"
 tracing.workspace = true
 x11rb = { version = "0.14", features = ["shape"] }
 
-[dev-dependencies]
-ghosthand-platform = { path = "../ghosthand-platform" }
 
 [lints]
 workspace = true
