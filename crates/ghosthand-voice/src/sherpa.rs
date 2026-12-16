@@ -11,14 +11,24 @@ use sherpa_onnx::{
 use std::path::Path;
 use std::sync::Arc;
 
+/// Whisper stops after `max_tokens_per_second` x the audio length (default 6). Short phrases in
+/// languages that need many tokens per word (Azerbaijani, Turkish, ...) hit that and were cut
+/// off, with a "stopped at the token limit" warning. 20 is above what speech needs (Whisper's own
+/// ceiling is about 15 a second) and only guards against a runaway decode.
+const WHISPER_TOKENS_PER_SECOND: &str = "20";
+
 struct Sherpa {
     rec: OfflineRecognizer,
+    whisper: bool,
 }
 
 impl Recognizer for Sherpa {
     fn recognize(&mut self, samples: &[i16]) -> Result<String> {
         let f: Vec<f32> = samples.iter().map(|s| *s as f32 / 32768.0).collect();
         let stream = self.rec.create_stream();
+        if self.whisper {
+            stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
+        }
         stream.accept_waveform(16_000, &f);
         self.rec.decode(&stream);
         Ok(stream.get_result().map(|r| r.text).unwrap_or_default())
@@ -75,6 +85,9 @@ pub fn loader() -> Loader {
                 spec.id, spec.id
             ))
         })?;
-        Ok(Box::new(Sherpa { rec }) as Box<dyn Recognizer>)
+        Ok(Box::new(Sherpa {
+            rec,
+            whisper: spec.family == Family::Whisper,
+        }) as Box<dyn Recognizer>)
     })
 }

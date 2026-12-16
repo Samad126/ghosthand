@@ -277,17 +277,45 @@ pub fn echo_overlap(heard: &str, spoken: &str) -> f32 {
 
 /// Whisper-style models "hear" words in silence ("you", "Thanks for watching."); drop trivial output.
 pub fn is_noise(text: &str) -> bool {
-    let t = text.trim().to_lowercase();
+    // `to_lowercase` turns the Turkic capital İ into "i" plus a combining dot; drop the dot.
+    let t = text.trim().to_lowercase().replace('\u{307}', "");
+    let bare = t.trim_matches(|c: char| !c.is_alphanumeric());
     t.chars().filter(|c| c.is_alphanumeric()).count() < 2
-        || matches!(
-            t.trim_matches(|c: char| !c.is_alphanumeric()),
-            "you" | "thank you" | "thanks for watching" | "bye"
-        )
+        || matches!(bare, "you" | "thank you" | "thanks for watching" | "bye")
+        // The same hallucination in Azerbaijani and Turkish ("thanks for watching"), which Whisper
+        // writes for near-silence. Prefixes, because it adds endings ("...təşəkkürlər", "...edirik").
+        || ["izlədiyiniz üçün təşək", "izlediğiniz için teşekkür", "izlediğin için teşekkür"]
+            .iter()
+            .any(|p| bare.starts_with(p))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_hallucinations_are_noise_but_real_requests_are_not() {
+        for junk in [
+            "Thank you.",
+            "İzlədiyiniz üçün təşəkkürlər",
+            "İzlədiyiniz üçün təşəkkürl",
+            "İzlədiyiniz üçün təşəkkür edirik!",
+            "İzlediğiniz için teşekkürler.",
+            "a",
+            "",
+        ] {
+            assert!(is_noise(junk), "{junk:?}");
+        }
+        for real in [
+            "Brauzeri aç, Vikipediyaya gir",
+            "Dayan",
+            "open the browser",
+            "Mesaj göndər",
+            "təşəkkürlər, indi brauzeri aç",
+        ] {
+            assert!(!is_noise(real), "{real:?}");
+        }
+    }
 
     #[test]
     fn extra_stop_words_and_echo_overlap() {
