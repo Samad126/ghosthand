@@ -1,0 +1,15 @@
+[package]
+name = "ghosthand-platform"
+description = "OS backends for Ghosthand (X11 today; macOS/Windows planned)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghosthand-core.workspace = true
+arboard = { version = "3", default-features = false }
+tracing.workspace = true
+x11rb = { version = "0.14", features = ["xtest", "randr"] }
+
+[lints]
+workspace = true

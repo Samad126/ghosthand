@@ -1,0 +1,190 @@
+//! Integration tests against a nested Xephyr server, so the real desktop is never touched.
+//! Skipped automatically when Xephyr is not installed.
+
+use ghosthand_core::action::MouseButton;
+use ghosthand_core::geometry::{Point, Rect};
+use ghosthand_core::platform::Platform;
+use ghosthand_platform::x11::X11Platform;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::Event;
+use x11rb::rust_connection::RustConnection;
+
+struct Server {
+    child: Child,
+    display: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start(num: u32) -> Option<Server> {
+    let display = format!(":{num}");
+    let child = Command::new("Xephyr")
+        .args([&display, "-screen", "640x480", "-ac", "-br", "-noreset"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let sock = format!("/tmp/.X11-unix/X{num}");
+    for _ in 0..100 {
+        if std::path::Path::new(&sock).exists() {
+            std::thread::sleep(Duration::from_millis(300));
+            return Some(Server { child, display });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+/// Full-screen focused window that records key/button events.
+fn sink(display: &str) -> (RustConnection, u32) {
+    let (c, n) = RustConnection::connect(Some(display)).unwrap();
+    let root = c.setup().roots[n].root;
+    let win = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        win,
+        root,
+        0,
+        0,
+        640,
+        480,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new()
+            .event_mask(EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE),
+    )
+    .unwrap();
+    c.map_window(win).unwrap();
+    c.set_input_focus(InputFocus::POINTER_ROOT, win, x11rb::CURRENT_TIME)
+        .unwrap();
+    c.flush().unwrap();
+    c.get_input_focus().unwrap().reply().unwrap();
+    (c, win)
+}
+
+fn drain(c: &RustConnection) -> Vec<Event> {
+    std::thread::sleep(Duration::from_millis(150));
+    let mut v = vec![];
+    while let Ok(Some(e)) = c.poll_for_event() {
+        v.push(e);
+    }
+    v
+}
+
+#[test]
+fn x11_end_to_end() {
+    let Some(server) = start(97) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let p = X11Platform::connect_display(Some(&server.display)).unwrap();
+    let (sink_conn, _win) = sink(&server.display);
+
+    // screen + capture
+    let info = p.screen_info().unwrap();
+    assert_eq!((info.width, info.height), (640, 480));
+    let f = p.capture(None).unwrap();
+    assert_eq!((f.width, f.height), (640, 480));
+    let part = p.capture(Some(Rect::new(10, 10, 50, 40))).unwrap();
+    assert_eq!((part.width, part.height), (50, 40));
+
+    // The sink window paints nothing, but capture must work and be encodable.
+    assert!(f.to_png().is_ok());
+
+    // pointer
+    p.mouse_move(Point::new(123, 234)).unwrap();
+    assert_eq!(p.cursor_position().unwrap(), Point::new(123, 234));
+    p.mouse_move(Point::new(5000, 5000)).unwrap();
+    assert_eq!(p.cursor_position().unwrap(), Point::new(639, 479));
+
+    // buttons + scroll
+    p.mouse_move(Point::new(100, 100)).unwrap();
+    drain(&sink_conn);
+    p.mouse_button(MouseButton::Left, true).unwrap();
+    p.mouse_button(MouseButton::Left, false).unwrap();
+    p.scroll(0, 2).unwrap();
+    p.scroll(0, -1).unwrap();
+    let presses: Vec<u8> = drain(&sink_conn)
+        .into_iter()
+        .filter_map(|e| {
+            if let Event::ButtonPress(b) = e {
+                Some(b.detail)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(presses, vec![1, 5, 5, 4]);
+
+    // typing: ASCII round-trips through the keymap
+    p.type_text("Hi 1!").unwrap();
+    let km = sink_conn
+        .get_keyboard_mapping(8, 248)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let per = km.keysyms_per_keycode as usize;
+    let mut typed = String::new();
+    for e in drain(&sink_conn) {
+        if let Event::KeyPress(k) = e {
+            let idx = (k.detail as usize - 8) * per;
+            let shifted = u16::from(k.state) & 1 != 0;
+            let sym = km.keysyms[idx + usize::from(shifted)];
+            if (0x20..0x7f).contains(&sym) {
+                typed.push(char::from_u32(sym).unwrap());
+            }
+        }
+    }
+    assert_eq!(typed, "Hi 1!");
+
+    // a character that is not on the layout goes through the remap path (one KeyPress, layout restored)
+    p.type_text("€").unwrap();
+    let n = drain(&sink_conn)
+        .into_iter()
+        .filter(|e| matches!(e, Event::KeyPress(_)))
+        .count();
+    assert_eq!(n, 1);
+    p.type_text("a").unwrap();
+    assert_eq!(
+        drain(&sink_conn)
+            .into_iter()
+            .filter(|e| matches!(e, Event::KeyPress(_)))
+            .count(),
+        1
+    );
+
+    // named keys and chords via key()
+    p.key("Return", true).unwrap();
+    p.key("Return", false).unwrap();
+    assert_eq!(
+        drain(&sink_conn)
+            .into_iter()
+            .filter(|e| matches!(e, Event::KeyPress(_)))
+            .count(),
+        1
+    );
+    assert!(p.key("definitely-not-a-key", true).is_err());
+
+    // windows (no WM: falls back to viewable top-levels)
+    let wins = p.list_windows().unwrap();
+    assert!(wins
+        .iter()
+        .any(|w| w.rect.width == 640 && w.rect.height == 480));
+
+    // clipboard
+    p.clipboard_set("ghosthand ✓").unwrap();
+    assert_eq!(p.clipboard_get().unwrap(), "ghosthand ✓");
+
+    // refuses non-http URLs
+    assert!(p.open_url("file:///etc/passwd").is_err());
+}
