@@ -327,12 +327,24 @@ impl Engine {
         let real = platform.screen_info().ok().map(|i| (i.width, i.height));
         let me = self.clone();
         let handle = self.rt.handle().clone();
-        let controller = VoiceController::new(agent, stt, s.config.voice.clone())
+        let speaker = match ghosthand_voice::build_tts(&s.config.voice) {
+            Ok(t) => t.map(|t| {
+                Arc::new(ghosthand_voice::Speaker::new(
+                    t,
+                    s.config.voice.tts_max_chars,
+                ))
+            }),
+            Err(e) => return self.set_problem(e.to_string()),
+        };
+        let mut controller = VoiceController::new(agent, stt, s.config.voice.clone())
             .start_while_speaking(early)
             .on_session(move |sess| {
                 let _g = handle.enter();
                 me.attach(sess, real);
             });
+        if let Some(sp) = speaker {
+            controller = controller.with_speaker(sp);
+        }
         let (etx, mut erx) = mpsc::unbounded_channel();
         let shared = self.shared.clone();
         let ctx = self.ctx.clone();

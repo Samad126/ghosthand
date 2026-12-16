@@ -50,6 +50,9 @@ enum Cmd {
         /// Start acting on the first words, before you finish the sentence
         #[arg(long)]
         early: bool,
+        /// Speak the agent's answer aloud (same as voice.speak = true)
+        #[arg(long)]
+        speak: bool,
     },
     /// Serve the REST / SSE / WebSocket API (and MCP over HTTP at /mcp).
     Serve {
@@ -157,7 +160,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
     let common = cli.common;
     match cli.command {
         Cmd::Run { model, task } => cmd_run(&common, &model, task.join(" ")).await,
-        Cmd::Listen { model, early } => cmd_listen(&common, &model, early).await,
+        Cmd::Listen {
+            model,
+            early,
+            speak,
+        } => cmd_listen(&common, &model, early, speak).await,
         Cmd::Serve { model, bind, token } => cmd_serve(&common, &model, bind, token).await,
         Cmd::Mcp { model } => cmd_mcp(&common, &model).await,
         Cmd::Screenshot {
@@ -275,8 +282,14 @@ async fn cmd_run(common: &CommonOpts, m: &ModelOpts, task: String) -> Result<Exi
     Ok(exit_for(result.state))
 }
 
-async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, early: bool) -> Result<ExitCode> {
-    let cfg = load_config(common, m)?;
+async fn cmd_listen(
+    common: &CommonOpts,
+    m: &ModelOpts,
+    early: bool,
+    speak: bool,
+) -> Result<ExitCode> {
+    let mut cfg = load_config(common, m)?;
+    cfg.voice.speak |= speak;
     let platform = build_platform(common.platform)?;
     let provider = build_model(&cfg, m)?;
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
@@ -297,23 +310,35 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, early: bool) -> Result<E
     let agent = Agent::new(platform, provider, cfg.clone())
         .with_overlay(screen.overlay.clone())
         .with_confirmer(confirmer(m.yes));
+    let speaker = ghosthand_voice::build_tts(&cfg.voice)
+        .map_err(|e| anyhow!("{e}"))?
+        .map(|t| {
+            Arc::new(
+                ghosthand_voice::Speaker::new(t, cfg.voice.tts_max_chars).on_error(|e| {
+                    eprintln!("speech error: {e}");
+                }),
+            )
+        });
     let (mut mic, audio) = ghosthand_voice::mic::Mic::start(cfg.voice.mic_command.as_deref())
         .map_err(|e| anyhow!("{e}"))?;
     let handle = tokio::runtime::Handle::current();
     let controller = {
         let current = current.clone();
         let guards = guards.clone();
-        VoiceController::new(agent, stt, cfg.voice.clone())
-            .start_while_speaking(early || cfg.agent.start_while_speaking)
-            .on_session(move |s| {
-                *current.lock().unwrap() = Some(s.clone());
-                guards.set_active(true);
-                let (s, guards) = (s.clone(), guards.clone());
-                handle.spawn(async move {
-                    follow(&s).await;
-                    guards.set_active(false);
-                });
-            })
+        let mut c = VoiceController::new(agent, stt, cfg.voice.clone())
+            .start_while_speaking(early || cfg.agent.start_while_speaking);
+        if let Some(sp) = speaker {
+            c = c.with_speaker(sp);
+        }
+        c.on_session(move |s| {
+            *current.lock().unwrap() = Some(s.clone());
+            guards.set_active(true);
+            let (s, guards) = (s.clone(), guards.clone());
+            handle.spawn(async move {
+                follow(&s).await;
+                guards.set_active(false);
+            });
+        })
     };
     println!(
         "Listening… speak a task. Say \"stop\" to stop, or press Escape twice. Ctrl+C to quit."

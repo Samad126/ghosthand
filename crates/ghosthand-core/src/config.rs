@@ -244,6 +244,20 @@ impl Default for ServerConfig {
     }
 }
 
+/// Text-to-speech backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsKind {
+    /// A local speech command (`spd-say`, `espeak-ng`, `espeak`, `say`, or `voice.tts_command`) when
+    /// one exists, otherwise the OpenAI-compatible `/audio/speech` endpoint.
+    #[default]
+    Auto,
+    /// OpenAI-compatible `/audio/speech` (OpenAI, local servers such as Kokoro or Piper wrappers).
+    Openai,
+    /// Only a local command.
+    Command,
+}
+
 /// Speech-to-text backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -274,6 +288,19 @@ pub struct VoiceConfig {
     pub silence_ms: u32,
     /// How often to re-transcribe a growing utterance for partial results.
     pub partial_interval_ms: u32,
+    /// Speak the agent's final answer (and errors) aloud.
+    pub speak: bool,
+    pub tts: TtsKind,
+    /// Model for the OpenAI-compatible speech endpoint (default `tts-1`).
+    pub tts_model: Option<String>,
+    /// Voice name for the speech endpoint (default `alloy`).
+    pub tts_voice: Option<String>,
+    /// Speech endpoint base URL (default: `voice.base_url` for OpenAI-style STT, else OpenAI).
+    pub tts_base_url: Option<String>,
+    /// Local speech command; the text is appended as the last argument, e.g. `espeak-ng -s 170`.
+    pub tts_command: Option<String>,
+    /// Longest reply to speak, in characters (longer ones are cut at a sentence).
+    pub tts_max_chars: usize,
 }
 
 impl Default for VoiceConfig {
@@ -289,6 +316,13 @@ impl Default for VoiceConfig {
             vad_threshold: 350.0,
             silence_ms: 700,
             partial_interval_ms: 1200,
+            speak: false,
+            tts: TtsKind::Auto,
+            tts_model: None,
+            tts_voice: None,
+            tts_base_url: None,
+            tts_command: None,
+            tts_max_chars: 400,
         }
     }
 }
@@ -306,6 +340,31 @@ impl VoiceConfig {
             SttKind::Openai => "https://api.openai.com/v1".into(),
             SttKind::Gemini => "https://generativelanguage.googleapis.com".into(),
             SttKind::Mock => String::new(),
+        })
+    }
+    pub fn tts_model(&self) -> String {
+        self.tts_model.clone().unwrap_or_else(|| "tts-1".into())
+    }
+    pub fn tts_voice(&self) -> String {
+        self.tts_voice.clone().unwrap_or_else(|| "alloy".into())
+    }
+    pub fn tts_base_url(&self) -> String {
+        self.tts_base_url
+            .clone()
+            .unwrap_or_else(|| match (self.stt, &self.base_url) {
+                (SttKind::Openai, Some(b)) => b.clone(),
+                _ => "https://api.openai.com/v1".into(),
+            })
+    }
+    /// Key for the OpenAI-style speech endpoint (the STT key only when STT is OpenAI-style too).
+    pub fn tts_api_key(&self) -> Option<String> {
+        if self.stt == SttKind::Openai {
+            return self.resolve_api_key();
+        }
+        self.api_key.clone().or_else(|| {
+            std::env::var("OPENAI_API_KEY")
+                .ok()
+                .filter(|v| !v.is_empty())
         })
     }
     pub fn resolve_api_key(&self) -> Option<String> {

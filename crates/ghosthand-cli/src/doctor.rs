@@ -229,6 +229,24 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
     if !any_key && cfg.provider.base_url.is_none() {
         r.add(Level::Warn, "model", "no API key found: agent tasks need one (or `--base-url` for a local server); direct control and MCP still work");
     }
+    if cfg.voice.speak {
+        let local = ghosthand_voice::tts::detect_speech_command(cfg.voice.tts_command.as_deref());
+        let player = ghosthand_voice::tts::detect_player();
+        match (local, player) {
+            (Some(c), _) => r.add(Level::Ok, "spoken replies", format!("speech command: {}", c[0])),
+            (None, Some(p)) => r.add(
+                Level::Ok,
+                "spoken replies",
+                format!("speech endpoint, played with {}", p[0]),
+            ),
+            _ => r.add(
+                Level::Warn,
+                "spoken replies",
+                "voice.speak is on but no speech command (spd-say, espeak-ng) or audio player (aplay, paplay) was found",
+            ),
+        }
+    }
+
     let stt_env = match cfg.voice.stt {
         SttKind::Openai => "OPENAI_API_KEY",
         SttKind::Gemini => "GEMINI_API_KEY",

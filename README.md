@@ -58,6 +58,8 @@ export OPENAI_API_KEY=...        # speech-to-text (or voice.stt = "gemini", or a
 ghosthand listen --early         # speak a task; say "stop", "pause", "resume"; speak again to steer
 ```
 
+Add `--speak` (or `voice.speak = true`) and the agent reads its final answer aloud. It uses a local speech command when one is installed (`spd-say`, `espeak-ng`, `espeak`, or your own `voice.tts_command`, with the text appended as the last argument), otherwise an OpenAI-compatible `/audio/speech` endpoint (`voice.tts = "openai"`, with `voice.tts_model`, `voice.tts_voice` and `voice.tts_base_url`; a local TTS server works). The microphone is ignored while it speaks so the agent doesn't hear itself; Stop, Escape ×2 and Ctrl+Space still work.
+
 The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
 
 ## Desktop app
@@ -186,7 +188,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 
 * **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
-* **Voice is speech-to-text based**, not a native audio model, so there is no text-to-speech reply yet.
+* **Voice is speech-to-text based**, not a native audio model. Spoken replies are a separate text-to-speech step (see below), not native audio output, so there is a short delay between the answer and the voice.
 * The overlay is opaque and 1-bit-shaped (works without a compositor): no translucency, and the AI cursor's outer edge is slightly jagged. The AI cursor glides between actions but doesn't trace the exact path of the real pointer.
 * Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
 

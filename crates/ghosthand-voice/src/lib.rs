@@ -8,8 +8,10 @@
 pub mod controller;
 pub mod mic;
 pub mod stt;
+pub mod tts;
 pub mod vad;
 
 pub use controller::{VoiceController, VoiceEvent};
 pub use ghosthand_core::audio::{parse_command, VoiceCommand};
 pub use stt::{build_stt, GeminiStt, MockStt, OpenAiStt};
+pub use tts::{announce, build_tts, MockTts, Speaker};
