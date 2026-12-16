@@ -73,7 +73,7 @@ cargo build --release --features local-stt    # the engine: sherpa-onnx (ONNX Ru
 ghosthand speech-model install                # you choose; nothing is downloaded without that
 ```
 
-`ghosthand speech-model install` with no arguments shows a numbered list (size, languages, licence) and asks which to install, then shows the total download and asks again. In a script, name the models and pass `--yes`: `ghosthand speech-model install moonshine-tiny-en whisper-small --yes`. `list`, `remove <id>`, `path` and `list --verify` (re-hashes every file) need no network.
+`ghosthand speech-model install` with no arguments shows a numbered list (size, languages, licence) and asks which to install, then shows the total download and asks again. In a script, name the models and pass `--yes`: `ghosthand speech-model install moonshine-tiny-en whisper-small --yes`. `list`, `remove <id>`, `path` and `list --verify` (re-hashes every file) need no network. The desktop app has the same thing under **Settings > Speech models**: tick the models, press *Install selected*, read the size and licence in the confirmation, and press *Download* (nothing is fetched before that; closing the app pauses the download and it resumes next time).
 
 | id | size | languages | licence | for |
 |---|---|---|---|---|
