@@ -319,6 +319,14 @@ impl Engine {
             Ok(s) => s,
             Err(e) => return self.set_problem(e.to_string()),
         };
+        if stt.name() == "local-stt" {
+            // Say so once: no key was needed because a local server answered.
+            self.shared
+                .lock()
+                .unwrap()
+                .heard
+                .push("using the Whisper server on this computer".into());
+        }
         let (mic, audio) =
             match ghosthand_voice::mic::Mic::start(s.config.voice.mic_command.as_deref()) {
                 Ok(m) => m,

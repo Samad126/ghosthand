@@ -333,21 +333,27 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
         SttKind::Mock => "",
     };
     if !stt_env.is_empty() {
-        let ok = cfg.voice.resolve_api_key().is_some() || cfg.voice.base_url.is_some();
-        r.add(
-            if ok { Level::Ok } else { Level::Warn },
-            "speech-to-text",
-            format!(
-                "{:?} backend: {}",
-                cfg.voice.stt,
-                if ok {
-                    "credentials found"
+        let configured = cfg.voice.resolve_api_key().is_some() || cfg.voice.base_url.is_some();
+        let local = (!configured && cfg.voice.stt == SttKind::Openai && cfg.voice.local_fallback)
+            .then(|| ghosthand_voice::detect_local_stt(&ghosthand_voice::LOCAL_STT_PORTS))
+            .flatten();
+        if let Some(url) = local {
+            r.add(
+                Level::Ok,
+                "speech-to-text",
+                format!("no key set, but a local Whisper server answers at {url}: it is used automatically and audio stays on this machine"),
+            );
+        } else {
+            r.add(
+                if configured { Level::Ok } else { Level::Warn },
+                "speech-to-text",
+                if configured {
+                    format!("{:?} backend: credentials found", cfg.voice.stt).to_lowercase()
                 } else {
-                    "no credentials; voice mode needs them"
-                }
-            )
-            .to_lowercase(),
-        );
+                    "no key and no local Whisper server found: voice mode is unavailable (typed tasks work). Set $OPENAI_API_KEY, or start whisper-server on 127.0.0.1:8178".to_string()
+                },
+            );
+        }
     }
 
     r.rows

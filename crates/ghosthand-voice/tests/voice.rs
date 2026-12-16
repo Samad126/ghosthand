@@ -945,3 +945,140 @@ async fn the_voice_loop_uses_the_decision_model_when_given_one() {
     assert!(ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))));
     assert!(provider.requests().is_empty());
 }
+
+// ---- using a local Whisper server when there is no key ----------------------------------
+
+fn no_cloud_key() -> VoiceConfig {
+    VoiceConfig {
+        // Make sure a key in the developer's own environment cannot leak into the test.
+        api_key: None,
+        api_key_env: Some("GHOSTHAND_TEST_NO_SUCH_KEY".into()),
+        ..Default::default()
+    }
+}
+
+async fn whisper_like() -> (MockServer, u16) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": "open the browser"})))
+        .mount(&server)
+        .await;
+    let port = server.address().port();
+    (server, port)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_whisper_server_is_found_and_used_when_there_is_no_key() {
+    let (server, port) = whisper_like().await;
+    let stt = ghosthand_voice::build_stt_with(&no_cloud_key(), &[port]).unwrap();
+    assert_eq!(stt.name(), "local-stt");
+    assert_eq!(
+        stt.transcribe(&tiny_pcm()).await.unwrap(),
+        "open the browser"
+    );
+    // Audio went to the local server, without credentials. (The first request is the probe.)
+    let reqs = server.received_requests().await.unwrap();
+    assert!(
+        reqs.len() >= 2
+            && reqs
+                .iter()
+                .all(|r| r.headers.get("authorization").is_none())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_servers_that_really_speak_the_api_are_picked() {
+    // A web server that is not a transcriber (404), a port nobody listens on, and something that
+    // accepts connections but does not speak HTTP.
+    let not_stt = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&not_stt)
+        .await;
+    let junk = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let junk_port = junk.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = junk.accept() {
+            use std::io::Write;
+            let _ = s.write_all(b"SSH-2.0-nothing\r\n");
+        }
+    });
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let t = std::time::Instant::now();
+    assert_eq!(
+        ghosthand_voice::detect_local_stt(&[not_stt.address().port(), junk_port, closed]),
+        None
+    );
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // With the real one among them, the real one wins regardless of order.
+    let (_s, good) = whisper_like().await;
+    assert_eq!(
+        ghosthand_voice::detect_local_stt(&[closed, not_stt.address().port(), good]),
+        Some(format!("http://127.0.0.1:{good}/v1"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configured_key_or_server_always_wins_over_detection() {
+    let (_s, port) = whisper_like().await;
+    // A key: the cloud backend is used exactly as before.
+    let with_key = VoiceConfig {
+        api_key: Some("sk-test".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        ghosthand_voice::build_stt_with(&with_key, &[port])
+            .unwrap()
+            .name(),
+        "openai-stt"
+    );
+    // An explicit server address is used as given, not replaced by a detected one.
+    let explicit = VoiceConfig {
+        base_url: Some("http://example.invalid/v1".into()),
+        ..no_cloud_key()
+    };
+    assert_eq!(
+        ghosthand_voice::build_stt_with(&explicit, &[port])
+            .unwrap()
+            .name(),
+        "openai-stt"
+    );
+    // Gemini is a different backend and is not touched.
+    let gem = VoiceConfig {
+        stt: SttKind::Gemini,
+        ..no_cloud_key()
+    };
+    assert!(ghosthand_voice::build_stt_with(&gem, &[port]).is_err());
+}
+
+#[test]
+fn without_a_key_or_a_server_the_error_says_what_to_do_and_it_can_be_switched_off() {
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let e = ghosthand_voice::build_stt_with(&no_cloud_key(), &[closed])
+        .err()
+        .unwrap()
+        .to_string();
+    for hint in [
+        "Type your task",
+        "OPENAI_API_KEY",
+        "whisper-server",
+        "Anthropic has no speech-to-text",
+    ] {
+        assert!(e.contains(hint), "{hint}: {e}");
+    }
+    // Switched off: a server that is running is not used either.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (_s, port) = rt.block_on(whisper_like());
+    let off = VoiceConfig {
+        local_fallback: false,
+        ..no_cloud_key()
+    };
+    assert!(ghosthand_voice::build_stt_with(&off, &[port]).is_err());
+}

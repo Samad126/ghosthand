@@ -60,6 +60,10 @@ ghosthand listen --early         # speak a task; say "stop", "pause", "resume"; 
 
 Add `--speak` (or `voice.speak = true`) and the agent reads its final answer aloud. It uses a local speech command when one is installed (`spd-say`, `espeak-ng`, `espeak`, or your own `voice.tts_command`, with the text appended as the last argument), otherwise an OpenAI-compatible `/audio/speech` endpoint (`voice.tts = "openai"`, with `voice.tts_model`, `voice.tts_voice` and `voice.tts_base_url`; a local TTS server works). By default the microphone is ignored while it speaks so the agent doesn't hear itself (see "Talking over it" below to change that); Stop, Escape ×2 and Ctrl+Space always work.
 
+### No speech-to-text key? A local server is used automatically
+
+Speech-to-text is separate from your model: Anthropic, for example, has none, so the default transcriber (OpenAI's) needs its own `OPENAI_API_KEY`. If **no key and no `voice.base_url` is configured**, Ghosthand looks for a Whisper-compatible server already running on your own machine (`127.0.0.1` ports 8178, 8080, 8000 and 9000, which cover `whisper.cpp`'s `whisper-server`, faster-whisper and Speaches style servers) and uses it, so audio never leaves the computer. A server counts only if it really answers `POST /v1/audio/transcriptions` with JSON containing `text`; a web server that merely uses the port is ignored. `ghosthand doctor` and the desktop app say when this happens. If neither a key nor a local server is found, voice is unavailable and the error says what to do; typed tasks keep working. Anything you configure (a key, `voice.base_url`, `stt = "gemini"`) always wins, and `voice.local_fallback = false` turns this off. Ghosthand does not bundle or start a Whisper engine: you run the server yourself.
+
 ### Talking over it, and keeping audio local
 
 Spoken replies are queued **sentence by sentence**, so the first sentence starts while the rest is still queued, and `voice.narrate = true` also speaks the model's commentary as it streams in (the final answer is only added if it says something new).
@@ -314,6 +318,7 @@ blackout_regions = []
 [voice]
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
 ignore_unaddressed = false    # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
+local_fallback = true         # no STT key: use a Whisper server found on 127.0.0.1
 
 [decider]
 kind = "heuristic"            # heuristic (offline rules) | provider (ask a small, fast model)

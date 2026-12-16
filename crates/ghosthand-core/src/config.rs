@@ -402,6 +402,10 @@ pub struct VoiceConfig {
     /// a literal loopback address (127.0.0.1 or ::1); redirects and proxies are refused and no key
     /// is sent.
     pub local_only: bool,
+    /// With no speech-to-text key, look for a Whisper-compatible server already running on this
+    /// machine (127.0.0.1) and use it. Audio then never leaves the computer. On by default; it
+    /// only ever applies when no key and no `base_url` is configured.
+    pub local_fallback: bool,
     /// Let the user interrupt spoken replies by talking (see [`BargeIn`]).
     pub barge_in: BargeIn,
     /// With `barge_in = "auto"`: how much louder than the normal threshold speech must be while
@@ -443,6 +447,7 @@ impl Default for VoiceConfig {
             tts_command: None,
             tts_max_chars: 400,
             local_only: false,
+            local_fallback: true,
             barge_in: BargeIn::Off,
             barge_in_factor: 2.5,
             echo_overlap: 0.6,
