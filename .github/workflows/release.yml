@@ -149,7 +149,9 @@ jobs:
 
   linux:
     needs: version
-    runs-on: ubuntu-latest
+    # Built on an older Ubuntu on purpose: a package needs at least the glibc it was built with,
+    # so the oldest base gives the widest range of systems it installs on.
+    runs-on: ubuntu-22.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
