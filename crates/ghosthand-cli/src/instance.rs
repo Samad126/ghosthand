@@ -93,8 +93,10 @@ pub fn acquire(dir: &Path) -> io::Result<Acquired> {
     let file = open_private(&lock_path(dir), false)?;
     match file.try_lock() {
         Ok(()) => {
-            // Whatever state is lying around belongs to a process that no longer exists.
+            // Whatever state is lying around belongs to a process that no longer exists, and a
+            // stop request left over from one must not stop this new instance.
             let _ = std::fs::remove_file(state_path(dir));
+            let _ = std::fs::remove_file(shutdown_path(dir));
             Ok(Acquired::Ours(Lock {
                 _file: file,
                 dir: dir.to_path_buf(),
@@ -116,6 +118,21 @@ pub fn acquire(dir: &Path) -> io::Result<Acquired> {
         }
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+fn shutdown_path(dir: &Path) -> PathBuf {
+    dir.join("shutdown")
+}
+
+/// Ask the running instance to stop, where there is no signal to send (Windows). The instance
+/// polls for this file (see [`take_shutdown_request`]); the directory is private to the user.
+pub fn request_shutdown(dir: &Path) -> io::Result<()> {
+    std::fs::write(shutdown_path(dir), b"stop")
+}
+
+/// Was a stop requested? Removes the request, so it is seen once.
+pub fn take_shutdown_request(dir: &Path) -> bool {
+    std::fs::remove_file(shutdown_path(dir)).is_ok()
 }
 
 fn read_state(dir: &Path) -> Option<InstanceState> {
