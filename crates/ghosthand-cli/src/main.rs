@@ -170,6 +170,13 @@ enum Cmd {
         #[arg(long, hide = true)]
         no_console: bool,
     },
+    /// Update Ghosthand to the newest release (downloads the installer for this system, checks
+    /// it, and runs it).
+    Update {
+        /// Only say whether a newer version exists
+        #[arg(long)]
+        check: bool,
+    },
     /// Show whether `ghosthand up` is running, and where.
     Status {
         /// Also print the bearer token (a secret)
@@ -364,6 +371,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             };
             cmd_up(&common, &model, bind, listen.then_some(flags)).await
         }
+        Cmd::Update { check } => cmd_update(check).await,
         Cmd::Status { show_token } => cmd_status(show_token).await,
         Cmd::Down => cmd_down().await,
         Cmd::Autostart { cmd } => cmd_autostart(cmd),
@@ -1222,6 +1230,32 @@ fn detach_console() {
     unsafe {
         let _ = windows::Win32::System::Console::FreeConsole();
     }
+}
+
+async fn cmd_update(check_only: bool) -> Result<ExitCode> {
+    use ghosthand_cli::update::{self, Installed, Product};
+    let current = update::current_version();
+    let Some(found) = update::check(Product::Cli).await? else {
+        println!("ghosthand {current} is the newest version");
+        return Ok(ExitCode::SUCCESS);
+    };
+    println!(
+        "ghosthand {} is available (you have {current})",
+        found.version
+    );
+    if check_only {
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("downloading {} ...", found.asset.name);
+    let file = update::download(&found).await?;
+    println!("checked against SHA256SUMS; starting the installer");
+    match update::install(Product::Cli, &file)? {
+        Installed::ExitNow => {
+            println!("the installer is running; this program now exits so it can replace files")
+        }
+        Installed::Manual(note) => println!("{note}"),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn cmd_down() -> Result<ExitCode> {

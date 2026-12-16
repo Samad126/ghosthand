@@ -38,13 +38,14 @@ tokio = { workspace = true, features = ["io-std", "io-util"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true
 ghosthand-sdk = { path = "../ghosthand-sdk" }
 tempfile = "3"
 wiremock = "0.6"
-sha2 = "0.10"
 
 [lints]
 workspace = true

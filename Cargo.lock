@@ -1900,6 +1900,7 @@ dependencies = [
  "ghosthand-sdk",
  "ghosthand-server",
  "ghosthand-voice",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",

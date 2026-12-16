@@ -48,4 +48,6 @@ hdiutil create -volname "Ghosthand" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 if [ -n "${SIGN_IDENTITY:-}" ]; then
   codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 fi
+# The same app as a zip, which is what the in-app updater downloads.
+ditto -c -k --keepParent "$APP" "$OUT/ghosthand-desktop-$VERSION-macos-universal.app.zip"
 echo "$DMG"

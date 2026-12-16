@@ -10,6 +10,7 @@ mod speech;
 mod theme;
 mod timeline;
 mod titlebar;
+mod updater;
 mod widgets;
 
 /// The window / taskbar icon: the same file the installers are made from.
