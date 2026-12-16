@@ -301,6 +301,27 @@ impl Engine {
         });
     }
 
+    /// Clear a finished task from the Run page so a new one can be started. Does nothing while a
+    /// task is running (it would hide what the agent is doing); voice listening is untouched.
+    pub fn new_task(&self) -> bool {
+        if self.is_running() {
+            return false;
+        }
+        *self.current.lock().unwrap() = None;
+        let mut sh = self.shared.lock().unwrap();
+        sh.timeline = Timeline::default();
+        sh.task.clear();
+        sh.state = None;
+        sh.started = None;
+        sh.finished_after_ms = None;
+        sh.new_frame = None;
+        sh.frame_view = None;
+        sh.problem = None;
+        drop(sh);
+        self.ctx.request_repaint();
+        true
+    }
+
     pub fn is_running(&self) -> bool {
         self.current
             .lock()
@@ -463,5 +484,33 @@ impl Drop for Engine {
         if let Some(o) = self.overlay.lock().unwrap().take() {
             o.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_task_clears_a_finished_task_and_keeps_listening() {
+        let e = Engine::new(eframe::egui::Context::default());
+        {
+            let mut sh = e.shared.lock().unwrap();
+            sh.task = "Find the largest file".into();
+            sh.state = Some(SessionState::Finished);
+            sh.started = Some(Instant::now());
+            sh.finished_after_ms = Some(17_000);
+            sh.problem = Some("an old problem".into());
+            sh.listening = true;
+            sh.heard.push("\u{201c}hello\u{201d}".into());
+        }
+        assert!(e.new_task());
+        let sh = e.shared.lock().unwrap();
+        assert!(sh.task.is_empty() && sh.state.is_none() && sh.started.is_none());
+        assert!(sh.finished_after_ms.is_none() && sh.problem.is_none());
+        assert!(
+            sh.listening && sh.heard.len() == 1,
+            "voice listening carries on"
+        );
     }
 }

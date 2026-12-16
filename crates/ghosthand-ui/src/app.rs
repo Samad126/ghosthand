@@ -50,6 +50,8 @@ pub struct App {
     we_minimized: bool,
     monitors: Vec<ghosthand_core::monitors::MonitorInfo>,
     speech: crate::speech::SpeechModels,
+    /// Put the cursor in the message box on the next frame (after "New task").
+    focus_input: bool,
 }
 
 impl App {
@@ -79,6 +81,7 @@ impl App {
             we_minimized: false,
             monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
             speech: Default::default(),
+            focus_input: false,
         }
     }
 
@@ -241,6 +244,16 @@ impl App {
         });
     }
 
+    /// Clear the finished task and get ready for the next one.
+    fn new_task(&mut self) {
+        if self.engine.new_task() {
+            self.preview = None;
+            self.input.clear();
+            self.focus_input = true;
+            self.page = Page::Run;
+        }
+    }
+
     fn state_badge(&self) -> (Color32, &'static str) {
         if self.engine.is_listening() && !self.engine.is_running() {
             return (WARN, "listening");
@@ -282,6 +295,9 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(clip(&title, 90)).size(18.0)).truncate());
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !running && state.is_some() && secondary(ui, "New task", true).clicked() {
+                    self.new_task();
+                }
                 if running {
                     if danger(ui, "Stop", true).clicked() {
                         self.engine.stop();
@@ -454,6 +470,10 @@ impl App {
                         .font(egui::FontId::new(14.5, sans()))
                         .lock_focus(true),
                 );
+                if self.focus_input {
+                    te.request_focus();
+                    self.focus_input = false;
+                }
                 if te.has_focus()
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
                 {
@@ -516,7 +536,7 @@ impl App {
             });
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Enter to send · Shift+Enter for a new line")
+            RichText::new("Enter to send · Shift+Enter for a new line · Ctrl+N new task")
                 .size(11.0)
                 .color(FAINT),
         );
@@ -897,6 +917,9 @@ impl CloneRows for Option<Vec<Check>> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump(ui.ctx());
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            self.new_task();
+        }
         egui::Panel::left("rail")
             .exact_size(204.0)
             .frame(Frame::new().fill(RAIL))

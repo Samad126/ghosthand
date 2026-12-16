@@ -154,7 +154,7 @@ cargo run --release -p ghosthand-ui     # binary: target/release/ghosthand-ui
 
 A native window (pure Rust, `egui` — no web view) with three pages:
 
-* **Run** — describe a task, pick a speed, press Enter. A live activity list shows each action as it happens, and the panel on the right shows the last frame the agent saw with a marker on the point it touched. Type while it works to steer it; **Pause** / **Stop** are in the header. The window hides itself while the agent works so it doesn't end up in its own screenshots. **Listen** turns on voice.
+* **Run** — describe a task, pick a speed, press Enter. A live activity list shows each action as it happens, and the panel on the right shows the last frame the agent saw with a marker on the point it touched. Type while it works to steer it; **Pause** / **Stop** are in the header. When a task has finished, **New task** (or Ctrl+N) clears it and puts the cursor in the message box; the finished task is not kept, and a task that is still running is never cleared. The window hides itself while the agent works so it doesn't end up in its own screenshots. **Listen** turns on voice.
 * **Settings** — provider, model, server URL, the key variable (or a key held in memory for the session), speed, privacy list of windows to never show, voice. **Save** writes the same config file the CLI uses; keys are never written to it.
 * **Check** — the same diagnostics as `ghosthand doctor`.
 
