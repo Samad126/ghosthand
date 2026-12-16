@@ -105,6 +105,24 @@ Order of precedence is unchanged: anything you configured (a key, `voice.base_ur
 
 Costs of the feature: a clean release build takes about 30 s on that machine (the first build also downloads a 173 MB prebuilt ONNX Runtime from GitHub, **which the `sherpa-onnx` crate does not check against a hash**; point `SHERPA_ONNX_LIB_DIR` at a copy you trust to avoid it), and the binary grows from 23 MB to 63 MB. It needs a C compiler to build (for a build dependency) but no cmake, C++ toolchain or libclang, and links only libstdc++ dynamically.
 
+### Turn voice on from anywhere: `voice.hotkey`
+
+Set a global key combination and it turns the microphone on and off, whatever window is in front:
+
+```toml
+[voice]
+hotkey = "ctrl+alt+v"      # unset (the default) = no hotkey
+```
+
+It works in the desktop app (also under **Settings > Voice hotkey**, where a bad combination is explained) and in `ghosthand up` (with or without `--listen`; press it to start or stop the microphone loop, and the top bar's mic dot follows). `ghosthand listen` is always listening, so it ignores it. Rules:
+
+* **Off by default**, because a shortcut that opens your microphone should be one you chose.
+* Write it as modifiers plus one key: `ctrl`, `alt`, `shift`, `super`, then a letter, digit, `space` or a function key (`ctrl+shift+f9`; `f9` may stand alone). A bare letter is refused (it would fire while you type), and so is anything with Escape or Ctrl+Space, which already mean Stop.
+* **Exact match**: `ctrl+alt+v` does not fire when Shift is also held.
+* **It does not grab the keys.** Like the Escape-twice kill switch it only watches which keys are down, so the keys also reach the focused application. Pick a combination nothing else uses (some desktops give Ctrl+Alt+letter shortcuts of their own).
+* X11 only, like the rest of the keyboard handling. `ghosthand doctor` checks the combination.
+* A press is one toggle, not "hold to talk". Holding it does not repeat.
+
 ### Talking over it, and keeping audio local
 
 Spoken replies are queued **sentence by sentence**, so the first sentence starts while the rest is still queued, and `voice.narrate = true` also speaks the model's commentary as it streams in (the final answer is only added if it says something new).
@@ -362,6 +380,7 @@ blackout_regions = []
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
 ignore_unaddressed = false    # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
 local_fallback = true         # no STT key: use a Whisper server found on 127.0.0.1
+# hotkey = "ctrl+alt+v"       # global shortcut that turns the microphone on and off (default: none)
 # approve_words = ["tamam"]   # extra words that mean yes to "Allow?"  (deny_words: extra no)
 
 [decider]

@@ -398,6 +398,23 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
 
     speech_engine_row(&mut r, &cfg);
 
+    if let Some(h) = cfg
+        .voice
+        .hotkey
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        match ghosthand_platform::watch::Chord::parse(h) {
+            Err(e) => r.add(Level::Fail, "voice hotkey", format!("voice.hotkey: {e}")),
+            Ok(_) => r.add(
+                Level::Ok,
+                "voice hotkey",
+                format!("{h} turns the microphone on and off (in `ghosthand up` and the desktop app); the keys also reach the app in front"),
+            ),
+        }
+    }
+
     let stt_env = match cfg.voice.stt {
         SttKind::Openai => "OPENAI_API_KEY",
         SttKind::Gemini => "GEMINI_API_KEY",

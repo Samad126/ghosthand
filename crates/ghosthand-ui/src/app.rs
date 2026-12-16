@@ -52,6 +52,10 @@ pub struct App {
     speech: crate::speech::SpeechModels,
     /// Put the cursor in the message box on the next frame (after "New task").
     focus_input: bool,
+    /// The voice hotkey as typed in Settings (blank = off).
+    hotkey_text: String,
+    /// Why the hotkey could not be set up, shown under the field.
+    hotkey_problem: Option<String>,
 }
 
 impl App {
@@ -62,7 +66,7 @@ impl App {
             .iter()
             .position(|(_, s)| *s == cfg.agent.speed)
             .unwrap_or(1);
-        Self {
+        let mut app = Self {
             engine: Arc::new(Engine::new(cc.egui_ctx.clone())),
             page: Page::Run,
             input: String::new(),
@@ -82,7 +86,20 @@ impl App {
             monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
             speech: Default::default(),
             focus_input: false,
-        }
+            hotkey_text: String::new(),
+            hotkey_problem: None,
+        };
+        app.hotkey_text = app.cfg.voice.hotkey.clone().unwrap_or_default();
+        app.apply_hotkey();
+        app
+    }
+
+    /// Tell the engine what to listen with and (re)start the voice hotkey from the settings.
+    fn apply_hotkey(&mut self) {
+        self.engine.remember(self.settings(), self.early_voice);
+        let text = self.hotkey_text.trim().to_string();
+        self.cfg.voice.hotkey = (!text.is_empty()).then(|| text.clone());
+        self.hotkey_problem = self.engine.set_hotkey(Some(&text)).err();
     }
 
     fn settings(&self) -> RunSettings {
@@ -114,6 +131,7 @@ impl App {
         if self.engine.is_running() {
             self.engine.say(text);
         } else {
+            self.engine.remember(self.settings(), self.early_voice);
             self.engine.run(text, self.settings());
         }
     }
@@ -511,6 +529,7 @@ impl App {
                             if listening {
                                 self.engine.stop_listening();
                             } else {
+                                self.engine.remember(self.settings(), self.early_voice);
                                 self.engine
                                     .start_listening(self.settings(), self.early_voice);
                             }
@@ -765,6 +784,20 @@ impl App {
                 field(ui, "Start on first words", Some("Before you finish"), |ui| {
                     ui.checkbox(&mut self.early_voice, "");
                 });
+                field(ui, "Voice hotkey", Some("Turns the microphone on or off"), |ui| {
+                    ui.vertical(|ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut self.hotkey_text)
+                                .hint_text(RichText::new("e.g. ctrl+alt+v  (blank = off)").color(FAINT))
+                                .desired_width(260.0),
+                        );
+                        if let Some(p) = &self.hotkey_problem {
+                            ui.label(RichText::new(p).size(11.5).color(STOP));
+                        } else if self.cfg.voice.hotkey.is_some() {
+                            ui.label(RichText::new("Active. The keys also reach the app in front, so pick a free combination.").size(11.5).color(MUTED));
+                        }
+                    });
+                });
             });
 
             ui.add_space(18.0);
@@ -790,6 +823,7 @@ impl App {
         self.cfg.safety.blocked_window_titles = self.blocked_list();
         self.cfg.agent.speed = SPEEDS[self.speed_idx].1;
         self.cfg.agent.start_while_speaking = self.early_voice;
+        self.apply_hotkey();
         let res = (|| -> Result<std::path::PathBuf, String> {
             let path = Config::default_path().ok_or("cannot find a config location")?;
             if let Some(d) = path.parent() {

@@ -451,6 +451,7 @@ async fn cmd_run(common: &CommonOpts, m: &ModelOpts, task: String) -> Result<Exi
 }
 
 /// The voice-related flags of `ghosthand listen`.
+#[derive(Clone, Default)]
 struct ListenFlags {
     early: bool,
     speak: bool,
@@ -729,6 +730,13 @@ async fn serve_instance(
         .bind
         .parse()
         .with_context(|| format!("invalid bind address '{}'", cfg.server.bind))?;
+    // The voice hotkey only applies to `up`; a bad combination is an error now, not a silent miss.
+    let hotkey = match (&up, cfg.voice.hotkey.as_deref().map(str::trim)) {
+        (Some(_), Some(h)) if !h.is_empty() => Some(
+            ghosthand_platform::watch::Chord::parse(h).map_err(|e| anyhow!("voice.hotkey: {e}"))?,
+        ),
+        _ => None,
+    };
     let explicit_token = token.or_else(|| cfg.server.token.clone());
     if !addr.ip().is_loopback() && explicit_token.is_none() {
         bail!("refusing to listen on {addr} without a fixed token: this API controls your computer. Pass --token (or set GHOSTHAND_TOKEN)");
@@ -798,18 +806,77 @@ async fn serve_instance(
             }
         });
     }
-    let mut voice = None;
-    if let Some(flags) = up.as_ref().and_then(|u| u.listen.as_ref()) {
-        voice = Some(start_voice(
+    // The microphone loop. `--listen` starts it now; the voice hotkey (voice.hotkey) turns it on
+    // and off later, from any application.
+    let voice: Arc<Mutex<Option<VoiceRun>>> = Arc::new(Mutex::new(None));
+    let flags = up
+        .as_ref()
+        .and_then(|u| u.listen.clone())
+        .unwrap_or_default();
+    if up.as_ref().is_some_and(|u| u.listen.is_some()) {
+        *voice.lock().unwrap() = Some(start_voice(
             &agent,
             &cfg,
             m,
             &state,
             screen.overlay.clone(),
-            flags,
+            &flags,
             confirms.clone(),
         )?);
+        if let Some(o) = &screen.x11 {
+            o.set_listening(true);
+        }
     }
+    let hotkey_watch = match (&up, hotkey) {
+        (Some(_), Some(chord)) => {
+            let (agent, cfg, m, state, flags, confirms) = (
+                agent.clone(),
+                cfg.clone(),
+                m.clone(),
+                state.clone(),
+                flags.clone(),
+                confirms.clone(),
+            );
+            let (overlay, x11, voice) = (screen.overlay.clone(), screen.x11.clone(), voice.clone());
+            let handle = tokio::runtime::Handle::current();
+            let watch = ghosthand_platform::watch::spawn_hotkey(None, chord, move || {
+                let mut slot = voice.lock().unwrap();
+                if let Some(mut v) = slot.take() {
+                    v.mic.stop();
+                    for t in v.tasks {
+                        t.abort();
+                    }
+                    if let Some(o) = &x11 {
+                        o.set_listening(false);
+                    }
+                    println!("voice hotkey: microphone off");
+                    return;
+                }
+                let _in_runtime = handle.enter();
+                match start_voice(
+                    &agent,
+                    &cfg,
+                    &m,
+                    &state,
+                    overlay.clone(),
+                    &flags,
+                    confirms.clone(),
+                ) {
+                    Ok(v) => {
+                        *slot = Some(v);
+                        if let Some(o) = &x11 {
+                            o.set_listening(true);
+                        }
+                        println!("voice hotkey: microphone on");
+                    }
+                    Err(e) => eprintln!("voice hotkey: cannot start listening: {e}"),
+                }
+            })
+            .map_err(|e| anyhow!("voice.hotkey: {e}"))?;
+            Some(watch)
+        }
+        _ => None,
+    };
     let mcp = ghosthand_mcp::McpServer::new(agent, screen.overlay.clone());
     let app = ghosthand_server::router(state).merge(ghosthand_mcp::http_router(mcp, token.clone()));
     if let Some(up) = &up {
@@ -827,14 +894,23 @@ async fn serve_instance(
     println!("listening on http://{local}");
     println!("token: {token}");
     println!("openapi: http://{local}/openapi.json   mcp: http://{local}/mcp");
-    if up.is_some() && voice.is_some() {
+    if up.is_some() && voice.lock().unwrap().is_some() {
         println!("listening to the microphone: speak a task, say \"stop\" to stop");
+    }
+    if let Some(h) = cfg
+        .voice
+        .hotkey
+        .as_deref()
+        .filter(|_| hotkey_watch.is_some())
+    {
+        println!("voice hotkey: {h} turns the microphone on and off");
     }
     std::io::stdout().flush().ok();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    if let Some(mut v) = voice {
+    drop(hotkey_watch);
+    if let Some(mut v) = voice.lock().unwrap().take() {
         v.mic.stop();
         for t in v.tasks {
             t.abort();
