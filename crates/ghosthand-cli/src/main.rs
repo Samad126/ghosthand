@@ -262,8 +262,21 @@ fn init_logging(verbose: u8) {
         .init();
 }
 
+fn main() -> ExitCode {
+    // On macOS the overlay needs the main thread for AppKit, so the program runs on a worker
+    // thread there (only when the experimental overlay is switched on; see the overlay crate).
+    #[cfg(target_os = "macos")]
+    {
+        ghosthand_overlay::surface::run_with_main_loop(real_main)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        real_main()
+    }
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn real_main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     match dispatch(cli).await {

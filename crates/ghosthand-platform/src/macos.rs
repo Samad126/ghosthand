@@ -744,3 +744,17 @@ pub fn count_apps() -> usize {
     }
     n
 }
+
+/// The desktop's bounding box in points, as `(x, y, width, height)` in Core Graphics' global
+/// coordinates (origin at the top-left of the main display): where Ghosthand's `(0, 0)` sits.
+pub fn desktop_bounds() -> (i32, i32, u32, u32) {
+    let d = MacPlatform::desktop();
+    (d.x, d.y, d.width, d.height)
+}
+
+/// The monitors right now, for the overlay.
+pub fn monitors_now() -> Vec<MonitorInfo> {
+    MacPlatform::connect()
+        .and_then(|p| p.monitors())
+        .unwrap_or_default()
+}

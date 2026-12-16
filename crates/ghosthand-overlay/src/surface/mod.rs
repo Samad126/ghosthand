@@ -26,7 +26,12 @@ mod win32;
 #[cfg(windows)]
 pub use win32::{screen_size, Surface};
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{run_with_main_loop, screen_size, Surface};
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod unsupported;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 pub use unsupported::{screen_size, Surface};
