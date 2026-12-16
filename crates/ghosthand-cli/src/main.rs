@@ -8,7 +8,7 @@ mod setup;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use ghosthand_agent::{Agent, Session, StartOptions};
-use ghosthand_cli::doctor;
+use ghosthand_cli::{autostart, doctor, instance};
 use ghosthand_core::config::{Config, SttKind};
 use ghosthand_core::event::SessionState;
 use ghosthand_core::executor::Executor;
@@ -126,14 +126,56 @@ enum Cmd {
         #[arg(long)]
         roundtrip: bool,
     },
-    /// Stop sessions on a running `ghosthand serve`.
+    /// Stop sessions on a running instance (`ghosthand up` is found automatically; for a plain
+    /// `ghosthand serve` pass --url and --token).
     Stop {
         /// Session id (default: all running sessions)
         id: Option<uuid::Uuid>,
-        #[arg(long, env = "GHOSTHAND_URL", default_value = "http://127.0.0.1:7777")]
-        url: String,
+        #[arg(long, env = "GHOSTHAND_URL")]
+        url: Option<String>,
         #[arg(long, env = "GHOSTHAND_TOKEN")]
-        token: String,
+        token: Option<String>,
+    },
+    /// Start the one long-lived instance: the API and MCP on a private loopback port, the
+    /// overlay, and optionally the microphone, ready in the background. A second `up` finds the
+    /// first and exits.
+    Up {
+        #[command(flatten)]
+        model: ModelOpts,
+        /// Address to bind (default: 127.0.0.1 on a free port; see `ghosthand status`)
+        #[arg(long)]
+        bind: Option<String>,
+        /// Also listen to the microphone, like `ghosthand listen`
+        #[arg(long)]
+        listen: bool,
+        /// With --listen: start acting on the first words of a request
+        #[arg(long)]
+        early: bool,
+        /// With --listen: speak answers aloud
+        #[arg(long)]
+        speak: bool,
+        /// With --listen: keep speech-to-text on this machine (see `listen --stt-local`)
+        #[arg(long)]
+        stt_local: bool,
+        /// With --listen: language of your speech, e.g. es, fr, de
+        #[arg(long)]
+        stt_language: Option<String>,
+        /// With --listen: off | auto | always (see voice.barge_in)
+        #[arg(long)]
+        barge_in: Option<String>,
+    },
+    /// Show whether `ghosthand up` is running, and where.
+    Status {
+        /// Also print the bearer token (a secret)
+        #[arg(long)]
+        show_token: bool,
+    },
+    /// Stop the running `ghosthand up` instance.
+    Down,
+    /// Start `ghosthand up` at login (an XDG autostart entry in ~/.config/autostart).
+    Autostart {
+        #[command(subcommand)]
+        cmd: AutostartCmd,
     },
     /// Configuration helpers.
     Config {
@@ -142,6 +184,19 @@ enum Cmd {
     },
     /// Print shell completions.
     Completions { shell: clap_complete::Shell },
+}
+
+#[derive(Subcommand)]
+enum AutostartCmd {
+    /// Add the login entry. Extra arguments are passed to `ghosthand up`.
+    Enable {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Remove the login entry.
+    Disable,
+    /// Say whether the login entry exists.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -233,7 +288,29 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         } else {
             ExitCode::from(1)
         }),
-        Cmd::Stop { id, url, token } => cmd_stop(id, &url, &token).await,
+        Cmd::Stop { id, url, token } => cmd_stop(id, url, token).await,
+        Cmd::Up {
+            model,
+            bind,
+            listen,
+            early,
+            speak,
+            stt_local,
+            stt_language,
+            barge_in,
+        } => {
+            let flags = ListenFlags {
+                early,
+                speak,
+                stt_local,
+                stt_language,
+                barge_in,
+            };
+            cmd_up(&common, &model, bind, listen.then_some(flags)).await
+        }
+        Cmd::Status { show_token } => cmd_status(show_token).await,
+        Cmd::Down => cmd_down().await,
+        Cmd::Autostart { cmd } => cmd_autostart(cmd),
         Cmd::Config { cmd } => cmd_config(&common, cmd),
         Cmd::Completions { shell } => {
             clap_complete::generate(
@@ -347,24 +424,51 @@ struct ListenFlags {
     barge_in: Option<String>,
 }
 
-async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> Result<ExitCode> {
-    let ListenFlags {
-        early,
-        speak,
-        stt_local,
-        stt_language,
-        barge_in,
-    } = flags;
-    let mut cfg = load_config(common, m)?;
-    cfg.voice.speak |= speak;
-    cfg.voice.local_only |= stt_local;
-    if let Some(l) = stt_language {
-        cfg.voice.language = Some(l);
+/// Fold the `listen` / `up --listen` voice flags into the configuration.
+fn apply_listen_flags(cfg: &mut Config, f: &ListenFlags) -> Result<()> {
+    cfg.voice.speak |= f.speak;
+    cfg.voice.local_only |= f.stt_local;
+    if let Some(l) = &f.stt_language {
+        cfg.voice.language = Some(l.clone());
     }
-    if let Some(b) = barge_in {
+    if let Some(b) = &f.barge_in {
         cfg.voice.barge_in = serde_json::from_value(serde_json::Value::String(b.to_lowercase()))
             .map_err(|_| anyhow!("--barge-in must be off, auto or always"))?;
     }
+    Ok(())
+}
+
+/// Print what the voice loop hears and shows the live transcript in the top bar.
+fn spawn_voice_printer(
+    mut erx: mpsc::UnboundedReceiver<VoiceEvent>,
+    bar: Arc<dyn ghosthand_core::overlay::Overlay>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(e) = erx.recv().await {
+            if let VoiceEvent::Partial(t) | VoiceEvent::Transcript(t) = &e {
+                let _ = bar.draw(ghosthand_core::overlay::OverlayItem::Bar { text: t.clone() });
+            }
+            match e {
+                VoiceEvent::SpeechStart => {}
+                VoiceEvent::Partial(t) => println!("… {t}"),
+                VoiceEvent::Transcript(t) => println!("🎤 {t}"),
+                VoiceEvent::Command(c) => println!("(voice command: {c:?})"),
+                VoiceEvent::SessionStarted { early, .. } => {
+                    println!("(started{})", if early { " early" } else { "" })
+                }
+                VoiceEvent::Steered => println!("(sent to the running task)"),
+                VoiceEvent::Ignored(t) => println!("(not for me, ignored: {t})"),
+                VoiceEvent::BargeIn => println!("(interrupted the spoken reply)"),
+                VoiceEvent::Echo(t) => println!("(ignored my own voice: {t})"),
+                VoiceEvent::Error(e) => eprintln!("voice error: {e}"),
+            }
+        }
+    })
+}
+
+async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> Result<ExitCode> {
+    let (early, mut cfg) = (flags.early, load_config(common, m)?);
+    apply_listen_flags(&mut cfg, &flags)?;
     let platform = build_platform(common.platform)?;
     let provider = build_model(&cfg, m)?;
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
@@ -422,32 +526,11 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
     println!(
         "Listening… speak a task. Say \"stop\" to stop, or press Escape twice. Ctrl+C to quit."
     );
-    let (etx, mut erx) = mpsc::unbounded_channel();
+    let (etx, erx) = mpsc::unbounded_channel();
     if let Some(o) = &screen.x11 {
         o.set_listening(true);
     }
-    let bar = screen.overlay.clone();
-    let printer = tokio::spawn(async move {
-        while let Some(e) = erx.recv().await {
-            if let VoiceEvent::Partial(t) | VoiceEvent::Transcript(t) = &e {
-                let _ = bar.draw(ghosthand_core::overlay::OverlayItem::Bar { text: t.clone() });
-            }
-            match e {
-                VoiceEvent::SpeechStart => {}
-                VoiceEvent::Partial(t) => println!("… {t}"),
-                VoiceEvent::Transcript(t) => println!("🎤 {t}"),
-                VoiceEvent::Command(c) => println!("(voice command: {c:?})"),
-                VoiceEvent::SessionStarted { early, .. } => {
-                    println!("(started{})", if early { " early" } else { "" })
-                }
-                VoiceEvent::Steered => println!("(sent to the running task)"),
-                VoiceEvent::Ignored(t) => println!("(not for me, ignored: {t})"),
-                VoiceEvent::BargeIn => println!("(interrupted the spoken reply)"),
-                VoiceEvent::Echo(t) => println!("(ignored my own voice: {t})"),
-                VoiceEvent::Error(e) => eprintln!("voice error: {e}"),
-            }
-        }
-    });
+    let printer = spawn_voice_printer(erx, screen.overlay.clone());
     tokio::select! {
         _ = controller.run(audio, etx) => {}
         _ = tokio::signal::ctrl_c() => {}
@@ -472,7 +555,91 @@ async fn cmd_serve(
     bind: Option<String>,
     token: Option<String>,
 ) -> Result<ExitCode> {
+    serve_instance(common, m, bind, token, None).await
+}
+
+/// What turns a server into the one long-lived `up` instance.
+struct UpOpts {
+    lock: instance::Lock,
+    /// Also listen to the microphone (the same voice loop as `ghosthand listen`).
+    listen: Option<ListenFlags>,
+}
+
+/// The microphone loop of `up --listen`.
+struct VoiceRun {
+    mic: ghosthand_voice::mic::Mic,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+fn start_voice(
+    agent: &Agent,
+    cfg: &Config,
+    m: &ModelOpts,
+    state: &Arc<ghosthand_server::AppState>,
+    overlay: Arc<dyn ghosthand_core::overlay::Overlay>,
+    flags: &ListenFlags,
+) -> Result<VoiceRun> {
+    let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
+    let speaker = ghosthand_voice::build_tts(&cfg.voice)
+        .map_err(|e| anyhow!("{e}"))?
+        .map(|t| {
+            Arc::new(
+                ghosthand_voice::Speaker::new(t, cfg.voice.tts_max_chars).on_error(|e| {
+                    eprintln!("speech error: {e}");
+                }),
+            )
+        });
+    let (mic, audio) = ghosthand_voice::mic::Mic::start(cfg.voice.mic_command.as_deref())
+        .map_err(|e| anyhow!("{e}"))?;
+    let mut c = VoiceController::new(agent.clone(), stt, cfg.voice.clone())
+        .start_while_speaking(flags.early || cfg.agent.start_while_speaking);
+    if let Some(sp) = speaker {
+        c = c.with_speaker(sp);
+    }
+    if let Some(d) = build_decider(cfg, m) {
+        c = c.with_decider(d);
+    }
+    // Voice-started tasks are ordinary sessions: listed by the API, stopped by Stop / Escape x2.
+    let st = state.clone();
+    let c = c.on_session(move |s| st.track_session(s.clone()));
+    let (etx, erx) = mpsc::unbounded_channel();
+    let printer = spawn_voice_printer(erx, overlay);
+    let run = tokio::spawn(async move {
+        c.run(audio, etx).await;
+    });
+    Ok(VoiceRun {
+        mic,
+        tasks: vec![printer, run],
+    })
+}
+
+/// Resolves when the process is asked to end: Ctrl+C, or SIGTERM (what `ghosthand down` sends).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn serve_instance(
+    common: &CommonOpts,
+    m: &ModelOpts,
+    bind: Option<String>,
+    token: Option<String>,
+    up: Option<UpOpts>,
+) -> Result<ExitCode> {
     let mut cfg = load_config(common, m)?;
+    if let Some(l) = up.as_ref().and_then(|u| u.listen.as_ref()) {
+        apply_listen_flags(&mut cfg, l)?;
+    }
     if let Some(b) = bind {
         cfg.server.bind = b;
     }
@@ -486,6 +653,12 @@ async fn cmd_serve(
         bail!("refusing to listen on {addr} without a fixed token: this API controls your computer. Pass --token (or set GHOSTHAND_TOKEN)");
     }
     let token = explicit_token.unwrap_or_else(ghosthand_server::random_token_string);
+    // Bind first, so the Host allow-list (DNS-rebinding guard) is built from the real address,
+    // including when the port was left to the system.
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot bind {addr}"))?;
+    let local = listener.local_addr()?;
     let platform = build_platform(common.platform)?;
     let (provider, warning) = build_model_lenient(&cfg, m);
     if let Some(w) = warning {
@@ -495,8 +668,10 @@ async fn cmd_serve(
     let agent = Agent::new(platform, provider.clone(), cfg.clone())
         .with_overlay(screen.overlay.clone())
         .with_confirmer(confirmer(m.yes));
-    let hosts = (addr.ip().is_loopback() && addr.port() != 0)
-        .then(|| ghosthand_server::loopback_hosts(addr));
+    let hosts = addr
+        .ip()
+        .is_loopback()
+        .then(|| ghosthand_server::loopback_hosts(local));
     let state = ghosthand_server::AppState::new(
         agent.clone(),
         screen.overlay.clone(),
@@ -534,21 +709,51 @@ async fn cmd_serve(
             }
         });
     }
+    let mut voice = None;
+    if let Some(flags) = up.as_ref().and_then(|u| u.listen.as_ref()) {
+        voice = Some(start_voice(
+            &agent,
+            &cfg,
+            m,
+            &state,
+            screen.overlay.clone(),
+            flags,
+        )?);
+    }
     let mcp = ghosthand_mcp::McpServer::new(agent, screen.overlay.clone());
     let app = ghosthand_server::router(state).merge(ghosthand_mcp::http_router(mcp, token.clone()));
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("cannot bind {addr}"))?;
-    let local = listener.local_addr()?;
+    if let Some(up) = &up {
+        // Publish before announcing: anything that reacts to the "listening" line below (a
+        // script, `ghosthand status`) must already be able to find this instance.
+        up.lock
+            .publish(&instance::InstanceState {
+                pid: std::process::id(),
+                url: format!("http://{local}"),
+                token: token.clone(),
+                started_ms: ghosthand_core::timing::now_ms(),
+            })
+            .context("cannot publish the instance state")?;
+    }
     println!("listening on http://{local}");
     println!("token: {token}");
     println!("openapi: http://{local}/openapi.json   mcp: http://{local}/mcp");
+    if up.is_some() && voice.is_some() {
+        println!("listening to the microphone: speak a task, say \"stop\" to stop");
+    }
     std::io::stdout().flush().ok();
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
+    if let Some(mut v) = voice {
+        v.mic.stop();
+        for t in v.tasks {
+            t.abort();
+        }
+    }
+    if let Some(o) = &screen.x11 {
+        o.shutdown();
+    }
+    drop(up); // releases the lock and removes the state file
     Ok(ExitCode::SUCCESS)
 }
 
@@ -748,8 +953,129 @@ fn cmd_windows(common: &CommonOpts) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn cmd_stop(id: Option<uuid::Uuid>, url: &str, token: &str) -> Result<ExitCode> {
-    let c = ghosthand_sdk::Client::new(url, token);
+/// Start the long-lived instance, or say that one is already running.
+async fn cmd_up(
+    common: &CommonOpts,
+    m: &ModelOpts,
+    bind: Option<String>,
+    listen: Option<ListenFlags>,
+) -> Result<ExitCode> {
+    let dir = instance::default_dir();
+    match instance::acquire(&dir)
+        .with_context(|| format!("instance directory {}", dir.display()))?
+    {
+        instance::Acquired::Running(s) => {
+            println!("ghosthand is already running (pid {}) at {}", s.pid, s.url);
+            // Let the user see it: ask the running instance to flash its top bar.
+            let c = ghosthand_sdk::Client::new(&s.url, &s.token);
+            let bar = ghosthand_core::overlay::OverlayItem::Bar {
+                text: "ghosthand is already running".into(),
+            };
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(2), c.draw_overlay(bar)).await;
+            Ok(ExitCode::SUCCESS)
+        }
+        instance::Acquired::Ours(lock) => {
+            let bind = bind.or_else(|| Some("127.0.0.1:0".to_string()));
+            serve_instance(common, m, bind, None, Some(UpOpts { lock, listen })).await
+        }
+    }
+}
+
+async fn cmd_status(show_token: bool) -> Result<ExitCode> {
+    let Some(s) = instance::discover(&instance::default_dir()) else {
+        println!("ghosthand is not running (start it with `ghosthand up`)");
+        return Ok(ExitCode::from(1));
+    };
+    let c = ghosthand_sdk::Client::new(&s.url, &s.token);
+    let running = match tokio::time::timeout(std::time::Duration::from_secs(2), c.sessions()).await
+    {
+        Ok(Ok(v)) => Some(v.iter().filter(|x| !x.state.is_terminal()).count()),
+        _ => None,
+    };
+    let up_for = ghosthand_core::timing::now_ms().saturating_sub(s.started_ms) / 1000;
+    println!("ghosthand is running");
+    println!("  pid      {}", s.pid);
+    println!("  api      {}", s.url);
+    println!(
+        "  uptime   {}h {:02}m {:02}s",
+        up_for / 3600,
+        up_for / 60 % 60,
+        up_for % 60
+    );
+    match running {
+        Some(n) => println!("  tasks    {n} running"),
+        None => println!("  tasks    (the instance did not answer)"),
+    }
+    if show_token {
+        println!("  token    {}", s.token);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_down() -> Result<ExitCode> {
+    let dir = instance::default_dir();
+    let Some(s) = instance::discover(&dir) else {
+        println!("ghosthand is not running");
+        return Ok(ExitCode::SUCCESS);
+    };
+    // SIGTERM is handled: the instance stops its tasks, closes the overlay and removes its state.
+    let status = std::process::Command::new("kill")
+        .args(["-TERM", &s.pid.to_string()])
+        .status()
+        .context("cannot run `kill`")?;
+    if !status.success() {
+        bail!("could not signal process {}", s.pid);
+    }
+    for _ in 0..100 {
+        if instance::discover(&dir).is_none() {
+            println!("ghosthand stopped");
+            return Ok(ExitCode::SUCCESS);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    bail!("process {} did not stop within 5 seconds", s.pid)
+}
+
+fn cmd_autostart(cmd: AutostartCmd) -> Result<ExitCode> {
+    let path = autostart::entry_path()
+        .ok_or_else(|| anyhow!("cannot find the autostart directory (HOME is not set)"))?;
+    match cmd {
+        AutostartCmd::Enable { args } => {
+            let exe = std::env::current_exe().context("cannot find this executable")?;
+            autostart::enable(&path, &exe, &args)?;
+            println!("ghosthand will start at login: {}", path.display());
+        }
+        AutostartCmd::Disable => {
+            if autostart::disable(&path)? {
+                println!("removed {}", path.display());
+            } else {
+                println!("it was not enabled");
+            }
+        }
+        AutostartCmd::Status => {
+            let on = path.exists();
+            println!("start at login: {}", if on { "on" } else { "off" });
+            return Ok(ExitCode::from(if on { 0 } else { 1 }));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_stop(
+    id: Option<uuid::Uuid>,
+    url: Option<String>,
+    token: Option<String>,
+) -> Result<ExitCode> {
+    let (url, token) = match (url, token) {
+        (Some(u), Some(t)) => (u, t),
+        (None, None) => match instance::discover(&instance::default_dir()) {
+            Some(s) => (s.url, s.token),
+            None => bail!("no ghosthand instance is running; start one with `ghosthand up`, or pass --url and --token for a `serve`"),
+        },
+        _ => bail!("pass both --url and --token, or neither to find `ghosthand up`"),
+    };
+    let c = ghosthand_sdk::Client::new(&url, &token);
     let targets: Vec<uuid::Uuid> = match id {
         Some(id) => vec![id],
         None => c

@@ -80,6 +80,27 @@ barge_in = "auto"        # use headphones for reliable hands-free interruption
 
 The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
 
+## Always ready: `ghosthand up`
+
+`ghosthand up` starts **one long-lived instance** per user: the REST/SSE/WebSocket API and MCP on a private loopback port (a free one, unless you pass `--bind`), the overlay with its top bar and Stop button, and, with `--listen`, the microphone (the same loop as `ghosthand listen`; `--early`, `--speak`, `--stt-local`, `--stt-language` and `--barge-in` work the same). Tasks started by voice are ordinary sessions: they appear in `GET /v1/sessions` and are stopped by the Stop button, Escape x2 or `ghosthand stop`.
+
+```bash
+ghosthand up --listen --speak    # start it (stays in the foreground; use the autostart entry below to run it at login)
+ghosthand status                 # running? where? how long? how many tasks?  (--show-token prints the secret)
+ghosthand up                     # run again: it finds the first one, flashes its top bar, exits 0
+ghosthand stop                   # stop its running tasks, no URL or token to copy
+ghosthand down                   # stop the instance itself (SIGTERM: tasks stop, overlay closes, state is removed)
+ghosthand autostart enable --listen   # start it at login (arguments after `enable` go to `up`)
+ghosthand autostart status | disable
+```
+
+How it stays single and private: `up` holds an exclusive lock on `$XDG_RUNTIME_DIR/ghosthand/instance.lock` for as long as it lives. The operating system releases the lock however the process ends, so a crash can never leave a stale "already running". The address and bearer token are published in `state.json` in that directory (mode 0700, file 0600, owned by you), which is how `status`, `stop` and `down` find it. The API is the same loopback-only, token-protected, `Host`-checked one as `serve`.
+
+* **No tray icon.** The control surface is the overlay top bar and these commands; a tray icon would need a D-Bus StatusNotifier dependency, which was left out on purpose.
+* **Confirmations.** A background instance has no terminal to ask on, so actions that need confirmation (sending, deleting, a risky typed command) are **refused** unless you pass `--yes`, which approves *everything* and is not recommended for an instance that listens all day.
+* Start-at-login uses the XDG autostart entry (`~/.config/autostart/ghosthand.desktop`), honoured by GNOME, KDE, Xfce, Cinnamon and most session managers; it is removed again by `autostart disable`.
+* Requires Rust 1.89 to build (the standard library's file locking is what makes the single-instance lock possible without extra dependencies or `unsafe`).
+
 ## Desktop app
 
 ```bash
@@ -312,7 +333,7 @@ kind = "heuristic"            # heuristic (offline rules) | provider (ask a smal
 | `ghosthand-server` | REST + SSE + WebSocket API (`axum`), OpenAPI |
 | `ghosthand-mcp` | MCP server (stdio + HTTP) |
 | `ghosthand-sdk` | Typed Rust client |
-| `ghosthand-cli` | The `ghosthand` binary |
+| `ghosthand-cli` | The `ghosthand` binary (including `up`, the single-instance lock and start-at-login) |
 | `ghosthand-ui` | The desktop app (`ghosthand-ui`) |
 
 Adding a platform means implementing the `Platform` trait; everything above it (safety, pacing, redaction, agent, APIs) is shared.

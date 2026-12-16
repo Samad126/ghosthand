@@ -1685,6 +1685,7 @@ dependencies = [
  "ghosthand-sdk",
  "ghosthand-server",
  "ghosthand-voice",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

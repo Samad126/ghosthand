@@ -108,6 +108,12 @@ impl AppState {
         })
     }
 
+    /// Register a session that was started outside the API (for example by voice), so it shows
+    /// up in `GET /v1/sessions` and is covered by `stop_all`.
+    pub fn track_session(&self, session: Session) {
+        self.sessions.lock().unwrap().insert(session.id(), session);
+    }
+
     /// Stop every running session (wired to the keyboard kill switch and the Stop button).
     pub fn stop_all(&self, reason: &str) {
         for s in self.sessions.lock().unwrap().values() {
