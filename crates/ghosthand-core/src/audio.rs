@@ -135,6 +135,14 @@ pub trait Stt: Send + Sync {
     async fn transcribe(&self, pcm: &Pcm) -> Result<String>;
 }
 
+/// Text-to-speech: speaks `text` and returns when playback has finished.
+/// Dropping the returned future stops the speech.
+#[async_trait::async_trait]
+pub trait Tts: Send + Sync {
+    fn name(&self) -> &str;
+    async fn speak(&self, text: &str) -> Result<()>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceCommand {
     Stop,

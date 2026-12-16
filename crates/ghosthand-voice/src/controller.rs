@@ -1,5 +1,6 @@
 //! Spoken control of Ghosthand: utterances become tasks, steering messages or commands.
 
+use crate::tts::{announce, Speaker};
 use crate::vad::{Vad, VadConfig, VadEvent};
 use ghosthand_agent::{Agent, Session, StartOptions};
 use ghosthand_core::audio::{is_noise, parse_command, Pcm, Stt, VoiceCommand};
@@ -35,6 +36,7 @@ pub struct VoiceController {
     start_while_speaking: bool,
     start_opts: StartOptions,
     on_session: Option<SessionHook>,
+    speaker: Option<Arc<Speaker>>,
 }
 
 enum Job {
@@ -53,6 +55,7 @@ impl VoiceController {
             start_while_speaking,
             start_opts: StartOptions::default(),
             on_session: None,
+            speaker: None,
         }
     }
 
@@ -65,6 +68,21 @@ impl VoiceController {
     pub fn on_session(mut self, f: impl Fn(&Session) + Send + Sync + 'static) -> Self {
         self.on_session = Some(Arc::new(f));
         self
+    }
+
+    /// Speak each session's final answer aloud. The microphone is ignored while speaking.
+    pub fn with_speaker(mut self, speaker: Arc<Speaker>) -> Self {
+        self.speaker = Some(speaker);
+        self
+    }
+
+    fn started(&self, s: &Session) {
+        if let Some(f) = &self.on_session {
+            f(s);
+        }
+        if let Some(sp) = &self.speaker {
+            announce(sp, s);
+        }
     }
 
     pub fn with_start_options(mut self, o: StartOptions) -> Self {
@@ -108,6 +126,8 @@ impl VoiceController {
             tokio::select! {
                 chunk = audio.recv(), if audio_open => match chunk {
                     None => audio_open = false,
+                    // Don't transcribe our own voice.
+                    Some(_) if self.speaker.as_ref().is_some_and(|s| s.is_speaking()) => {}
                     Some(samples) => {
                         let was_speaking = vad.is_speaking();
                         let n = samples.len();
@@ -151,9 +171,7 @@ impl VoiceController {
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
                             if self.start_while_speaking && idle && early_text.is_none() && text.split_whitespace().count() >= 3 {
                                 let s = self.agent.start(text.clone(), self.start_opts.clone());
-                                if let Some(f) = &self.on_session {
-                                    f(&s);
-                                }
+                                self.started(&s);
                                 emit(VoiceEvent::SessionStarted { id: s.id(), early: true });
                                 early_text = Some(text);
                                 session = Some(s);
@@ -190,9 +208,7 @@ impl VoiceController {
                                 }
                                 (None, _) => {
                                     let s = self.agent.start(text, self.start_opts.clone());
-                                    if let Some(f) = &self.on_session {
-                                        f(&s);
-                                    }
+                                    self.started(&s);
                                     emit(VoiceEvent::SessionStarted { id: s.id(), early: false });
                                     session = Some(s);
                                 }
