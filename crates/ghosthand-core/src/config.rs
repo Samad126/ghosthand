@@ -164,6 +164,14 @@ pub struct AgentConfig {
     /// Begin acting on partial transcripts while the user is still talking.
     pub start_while_speaking: bool,
     pub system_prompt: Option<String>,
+    /// Draw a faint labelled coordinate grid on the screenshots the model sees.
+    pub grid: bool,
+    /// Grid spacing in screenshot pixels.
+    pub grid_step: u32,
+    /// How many of the newest screenshots stay in the conversation.
+    pub keep_images: usize,
+    /// Longest wait for the screen to stop changing after an action (0 = fixed pause only).
+    pub settle_max_ms: u64,
 }
 
 impl Default for AgentConfig {
@@ -179,6 +187,10 @@ impl Default for AgentConfig {
             monitor: "pointer".into(),
             start_while_speaking: false,
             system_prompt: None,
+            grid: true,
+            grid_step: 100,
+            keep_images: 2,
+            settle_max_ms: 1500,
         }
     }
 }
@@ -448,6 +460,20 @@ mod tests {
         assert_eq!(c.provider.kind, ProviderKind::Openai);
         assert_eq!(c.agent.speed.max_clicks_per_minute(), 300);
         assert_eq!(c.server.bind, "127.0.0.1:7777");
+    }
+
+    #[test]
+    fn loop_defaults() {
+        let a = AgentConfig::default();
+        assert!(a.grid);
+        assert_eq!(
+            (a.grid_step, a.keep_images, a.settle_max_ms),
+            (100, 2, 1500)
+        );
+        let c = Config::from_toml("[agent]\ngrid = false\nkeep_images = 4\n").unwrap();
+        assert!(!c.agent.grid);
+        assert_eq!(c.agent.keep_images, 4);
+        assert_eq!(c.agent.grid_step, 100);
     }
 
     #[test]

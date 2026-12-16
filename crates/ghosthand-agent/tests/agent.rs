@@ -8,7 +8,7 @@ use ghosthand_core::geometry::Point;
 use ghosthand_core::mock::{Call, MockPlatform};
 use ghosthand_core::model::*;
 use ghosthand_core::platform::Platform;
-use ghosthand_core::{Frame, Result};
+use ghosthand_core::{EncodedImage, Frame, Result};
 use ghosthand_models::mock::{ScriptedCall, Turn};
 use ghosthand_models::MockProvider;
 use serde_json::json;
@@ -37,6 +37,7 @@ fn fast_config() -> Config {
     c.agent.speed = SpeedProfile::Fastest;
     c.agent.mouse_speed = 0.0;
     c.agent.show_overlay = false;
+    c.agent.grid = false; // most tests inspect raw pixels; grid tests turn it back on
     c
 }
 
@@ -705,4 +706,91 @@ async fn a_missing_monitor_falls_back_to_primary_and_single_monitor_setups_are_u
         })
         .collect();
     assert!(!txt.contains("Monitors:"), "{txt}");
+}
+
+fn image_in(m: &Message) -> Option<EncodedImage> {
+    m.content.iter().find_map(|b| match b {
+        ContentBlock::Image { image } => Some(image.clone()),
+        _ => None,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grid_is_drawn_on_what_the_model_sees_and_announced() {
+    let mock = Arc::new(MockPlatform::new(400, 300));
+    mock.set_frame(Frame::solid(400, 300, [255, 255, 255, 255]));
+    let provider = Arc::new(MockProvider::new(vec![turn("done", vec![])]));
+    let mut cfg = fast_config();
+    cfg.agent.grid = true;
+    cfg.agent.grid_step = 100;
+    let s = Agent::new(mock, provider.clone(), cfg).start("t", StartOptions::default());
+    finish(&s).await;
+    let first = &provider.requests()[0].messages[0];
+    let decoded = image::load_from_memory(&image_in(first).unwrap().bytes().unwrap())
+        .unwrap()
+        .to_rgb8();
+    // On the line x=100 (away from labels) the white screen is tinted; between lines it is white.
+    assert!(decoded.get_pixel(100, 250).0[1] < 235);
+    assert!(decoded.get_pixel(150, 250).0.iter().all(|c| *c > 240));
+    let text: String = first
+        .content
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("grid"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grid_off_leaves_the_picture_alone() {
+    let mock = Arc::new(MockPlatform::new(400, 300));
+    mock.set_frame(Frame::solid(400, 300, [255, 255, 255, 255]));
+    let provider = Arc::new(MockProvider::new(vec![turn("done", vec![])]));
+    let s = Agent::new(mock, provider.clone(), fast_config()).start("t", StartOptions::default());
+    finish(&s).await;
+    let first = &provider.requests()[0].messages[0];
+    let decoded = image::load_from_memory(&image_in(first).unwrap().bytes().unwrap())
+        .unwrap()
+        .to_rgb8();
+    assert!(decoded.pixels().all(|p| p.0.iter().all(|c| *c > 240)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_configured_number_of_screenshots_stay_in_the_conversation() {
+    let count_images = |req: &ModelRequest| -> usize {
+        fn walk(b: &[ContentBlock]) -> usize {
+            b.iter()
+                .map(|b| match b {
+                    ContentBlock::Image { .. } => 1,
+                    ContentBlock::ToolResult { content, .. } => walk(content),
+                    _ => 0,
+                })
+                .sum()
+        }
+        req.messages.iter().map(|m| walk(&m.content)).sum()
+    };
+    for keep in [1usize, 2, 4] {
+        let mock = Arc::new(MockPlatform::new(100, 100));
+        let turns = (0..6)
+            .map(|i| turn("", vec![call("click", json!({"x": 10 + i, "y": 10}))]))
+            .chain([turn("", vec![call("done", json!({"summary": "ok"}))])])
+            .collect();
+        let provider = Arc::new(MockProvider::new(turns));
+        let mut cfg = fast_config();
+        cfg.agent.keep_images = keep;
+        cfg.agent.settle_max_ms = 0; // the screen changes every capture; don't wait for it
+                                     // Make every screenshot differ so each turn attaches a new one.
+        let m2 = mock.clone();
+        m2.set_frame_generator(|n| {
+            let v = (n * 30 % 250) as u8;
+            Frame::solid(100, 100, [v, v, v, 255])
+        });
+        let s = Agent::new(mock, provider.clone(), cfg).start("t", StartOptions::default());
+        finish(&s).await;
+        let reqs = provider.requests();
+        let last = reqs.last().unwrap();
+        assert_eq!(count_images(last), keep, "keep_images = {keep}");
+    }
 }

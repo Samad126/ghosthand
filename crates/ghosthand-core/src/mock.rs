@@ -30,7 +30,12 @@ struct State {
     monitors: Option<Vec<crate::monitors::MonitorInfo>>,
     clipboard: String,
     frame: Frame,
+    /// When set, the n-th capture (from 0) returns `generator(n)` instead of `frame`.
+    generator: Option<FrameGen>,
+    captures: usize,
 }
+
+type FrameGen = Box<dyn Fn(usize) -> Frame + Send>;
 
 impl MockPlatform {
     pub fn new(width: u32, height: u32) -> Self {
@@ -43,6 +48,8 @@ impl MockPlatform {
                 monitors: None,
                 clipboard: String::new(),
                 frame: Frame::solid(width, height, [255, 255, 255, 255]),
+                generator: None,
+                captures: 0,
             }),
         }
     }
@@ -68,6 +75,16 @@ impl MockPlatform {
 
     pub fn set_frame(&self, f: Frame) {
         self.state.lock().unwrap().frame = f;
+    }
+
+    /// Make the screen change over time: the n-th capture (from 0) returns `f(n)`.
+    pub fn set_frame_generator(&self, f: impl Fn(usize) -> Frame + Send + 'static) {
+        self.state.lock().unwrap().generator = Some(Box::new(f));
+    }
+
+    /// How many times the screen has been captured.
+    pub fn capture_count(&self) -> usize {
+        self.state.lock().unwrap().captures
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -101,7 +118,15 @@ impl Platform for MockPlatform {
         }])
     }
     fn capture(&self, region: Option<Rect>) -> Result<Frame> {
-        let f = self.state.lock().unwrap().frame.clone();
+        let f = {
+            let mut st = self.state.lock().unwrap();
+            let n = st.captures;
+            st.captures += 1;
+            match &st.generator {
+                Some(g) => g(n),
+                None => st.frame.clone(),
+            }
+        };
         match region {
             Some(r) => f.crop(r),
             None => Ok(f),
@@ -178,10 +203,56 @@ mod tests {
     use crate::safety::SafetyPolicy;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     fn exec(mock: Arc<MockPlatform>, cfg: SafetyConfig, speed: SpeedProfile) -> Executor {
         Executor::new(mock, Arc::new(NullOverlay), SafetyPolicy::new(cfg)).with_speed(speed, 0.0)
+    }
+
+    #[test]
+    fn adaptive_settle_returns_once_the_screen_stops_changing() {
+        let m = Arc::new(MockPlatform::new(64, 64));
+        // Changes for the first 3 captures, then holds still.
+        m.set_frame_generator(|n| {
+            let v = if n < 3 { (n as u8) * 80 } else { 240 };
+            Frame::solid(64, 64, [v, v, v, 255])
+        });
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let t = Instant::now();
+        assert!(e.settle_adaptive(3000).unwrap());
+        assert!(
+            t.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(m.capture_count() >= 4);
+    }
+
+    #[test]
+    fn adaptive_settle_gives_up_on_a_screen_that_never_stops() {
+        let m = Arc::new(MockPlatform::new(64, 64));
+        m.set_frame_generator(|n| {
+            let v = if n % 2 == 0 { 0 } else { 255 };
+            Frame::solid(64, 64, [v, v, v, 255])
+        });
+        let e = exec(m, SafetyConfig::default(), SpeedProfile::Fastest);
+        let t = Instant::now();
+        assert!(!e.settle_adaptive(400).unwrap());
+        let el = t.elapsed();
+        assert!(
+            el >= Duration::from_millis(380) && el < Duration::from_millis(900),
+            "{el:?}"
+        );
+    }
+
+    #[test]
+    fn adaptive_settle_zero_cap_is_the_fixed_pause_and_honours_stop() {
+        let m = Arc::new(MockPlatform::new(8, 8));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        assert!(e.settle_adaptive(0).unwrap());
+        assert_eq!(m.capture_count(), 0);
+        e.stop_flag().store(true, Ordering::SeqCst);
+        assert!(e.settle_adaptive(1000).is_err());
     }
 
     #[test]

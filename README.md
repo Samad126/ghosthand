@@ -131,6 +131,10 @@ ghosthand screenshot --monitor 2 -o second.png
 * The layout is re-read every turn, so docking/undocking mid-task is handled; if the chosen monitor disappears, it falls back to the primary one.
 * API: `GET /v1/monitors`, and `GET /v1/screen?monitor=2` (a `region` is then relative to that monitor). Direct `POST /v1/actions` coordinates are always whole-desktop coordinates. Desktop app: **Settings → Monitor**.
 
+## How the model sees the screen
+
+After a batch of actions Ghosthand waits for the screen to **settle**: the speed profile's short pause, then tiny captures every ~60 ms until two in a row match (one in `fastest`), capped by `agent.settle_max_ms`. A menu or page is shown finished instead of half drawn, and a static screen costs only a couple of polls. Constantly animating screens (video) simply hit the cap. The screenshot carries a faint **coordinate grid** with labelled lines (`agent.grid`, `agent.grid_step`; off with `grid = false`), which makes first-try clicks more accurate; the grid is added only to the picture sent to the model, never to change detection or to frames shown in the UI. Only the newest `agent.keep_images` screenshots stay in the conversation, so requests stay small.
+
 ## Safety model
 
 This software drives your real keyboard and mouse. The defaults are conservative:
@@ -157,6 +161,10 @@ mouse_speed = 1.0
 monitor = "pointer"           # pointer | primary | all | 1, 2, …
 max_steps = 60
 max_image_side = 1280
+grid = true                   # faint labelled coordinate grid on screenshots (helps click placement)
+grid_step = 100               # grid spacing, in screenshot pixels
+keep_images = 2               # newest screenshots kept in the conversation
+settle_max_ms = 1500          # wait at most this long for the screen to stop changing (0 = fixed pause)
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]

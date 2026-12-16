@@ -389,4 +389,48 @@ impl Executor {
     pub fn settle(&self) -> Result<()> {
         self.sleep(Duration::from_millis(self.speed.settle_ms()))
     }
+
+    /// Wait for the screen to stop changing after an action: the speed profile's pause first,
+    /// then small captures every ~60 ms until two in a row match, but never longer than
+    /// `max_ms` in total. Returns `true` if the screen settled, `false` if it kept moving
+    /// (video, animation) and the cap was hit. `max_ms == 0` is just [`Executor::settle`].
+    pub fn settle_adaptive(&self, max_ms: u64) -> Result<bool> {
+        const POLL: Duration = Duration::from_millis(60);
+        const SAME: f32 = 0.002;
+        let start = Instant::now();
+        self.settle()?;
+        if max_ms == 0 {
+            return Ok(true);
+        }
+        let deadline = start + Duration::from_millis(max_ms);
+        let thumb = |this: &Self| -> Option<Frame> {
+            this.platform.capture(None).ok().map(|f| f.downscale(256))
+        };
+        let Some(mut prev) = thumb(self) else {
+            return Ok(true); // can't look: the fixed pause has to do
+        };
+        // The fastest tier accepts one matching pair; others want two in a row.
+        let need = if self.speed == SpeedProfile::Fastest {
+            1
+        } else {
+            2
+        };
+        let mut calm = 0;
+        while Instant::now() < deadline {
+            self.sleep(POLL.min(deadline.saturating_duration_since(Instant::now())))?;
+            let Some(cur) = thumb(self) else {
+                return Ok(true);
+            };
+            if prev.diff_ratio(&cur) < SAME {
+                calm += 1;
+                if calm >= need {
+                    return Ok(true);
+                }
+            } else {
+                calm = 0;
+            }
+            prev = cur;
+        }
+        Ok(false)
+    }
 }
