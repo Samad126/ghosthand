@@ -21,6 +21,39 @@ No Electron, no JavaScript, no web view. One `cargo build`.
 | Stop button, Escape ×2, session shortcut | On-screen **Stop** button, double-Escape, Ctrl+Space, spoken "stop", `POST …/stop`, `ghosthand stop`, Ctrl+C — all interrupt even a mouse move or a `wait` in flight; and it aborts if **you** grab the mouse |
 | (no API) | REST + SSE + WebSocket + MCP + Rust SDK + CLI + OpenAPI |
 
+## Install
+
+Two products, for Windows, macOS and Linux. Download them from the [latest release](https://github.com/Samad126/ghosthand/releases/latest):
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| **Ghosthand CLI** (`ghosthand`: run, up, serve, mcp, listen) | `ghosthand-<v>-windows-x64.msi` (adds `ghosthand` to PATH) | `ghosthand-<v>-macos-universal.pkg` (installs to `/usr/local/bin`) | `ghosthand-<v>-linux-amd64.deb` |
+| **Ghosthand Desktop** (the window app) | `ghosthand-desktop-<v>-windows-x64.msi` (Start menu) | `ghosthand-desktop-<v>-macos-universal.dmg` (drag to Applications) | `ghosthand-desktop-<v>-linux-amd64.deb` |
+
+Plain archives (`.zip`, `.tar.gz`) and `SHA256SUMS` are attached too.
+
+**Updating.** Nothing to download by hand: in the desktop app, **Settings > Updates** (it also checks when it starts, which you can switch off there or with `update.check = false`) and press *Update and restart*; for the CLI run `ghosthand update` (`--check` only says whether a newer version exists). The installer for your system is downloaded from the release, checked against its `SHA256SUMS`, and run (Windows asks for permission once, macOS asks for your password for the CLI package, Linux uses `pkexec`). The checksum catches damaged downloads; it is not a signature.
+
+**First run on Windows and macOS.** The installers are not signed unless the project's maintainers add signing certificates to the release workflow, so:
+
+* *Windows*: SmartScreen may say "unknown publisher"; choose *More info > Run anyway*. Windows cannot let a program control a window that runs as administrator unless Ghosthand runs as administrator too.
+* *macOS*: open the app with right-click > *Open* the first time. Then grant, in **System Settings > Privacy & Security**: **Screen & System Audio Recording** (so it can see the screen), **Accessibility** (so it can click and type) and, for voice, **Microphone**. Ghosthand says which one is missing. Without a Developer ID signature, macOS asks again after each update.
+
+### How far each system is
+
+| | Linux (X11) | Windows | macOS |
+|---|---|---|---|
+| Screen, mouse, keyboard, windows, clipboard, open app / URL | yes | yes | yes |
+| Overlay, top bar, Stop button | yes | yes (translucent) | **experimental**, off unless `GHOSTHAND_MAC_OVERLAY=1` |
+| Double-Escape, Ctrl+Space, `voice.hotkey` | yes | yes | yes |
+| Microphone | `arecord` / `parecord` | built in | built in |
+| Spoken replies | `spd-say` / `espeak` / server | built in (Windows speech) | `say` |
+| Start at login (`autostart`) | XDG entry | `Run` registry value | LaunchAgent |
+| Numbered controls of the focused app, `background` mode | yes (AT-SPI) | not yet | not yet |
+| Workspaces | yes | no | no |
+
+The Windows and macOS backends were written on Linux and checked there only by compiling them (and by unit tests of their pure parts); the CI jobs build and test them on real Windows and macOS runners, but a person has not yet driven them end to end. On macOS the desktop is measured in points (what the pointer uses), so on a Retina display screenshots are at point size, not at physical pixels.
+
 ## Quick start
 
 ```bash
@@ -143,7 +176,7 @@ base_url = "http://127.0.0.1:8178/v1"
 barge_in = "auto"        # use headphones for reliable hands-free interruption
 ```
 
-The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
+On Linux the microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build; Windows and macOS use the system audio API.
 
 ## Always ready: `ghosthand up`
 
@@ -420,10 +453,10 @@ kind = "heuristic"            # heuristic (offline rules) | provider (ask a smal
 | Crate | Role |
 |---|---|
 | `ghosthand-core` | Types, `Platform`/`Overlay`/`ModelProvider` traits, safety policy, action executor, config, wire types, mock platform |
-| `ghosthand-platform` | X11 backend in pure Rust (`x11rb`): capture, XTEST input, EWMH windows, clipboard, kill-switch watcher |
+| `ghosthand-platform` | OS backends: X11 in pure Rust (`x11rb`), Windows (Win32), macOS (Core Graphics / Accessibility); clipboard, kill-switch watcher |
 | `ghosthand-models` | Anthropic, OpenAI-compatible and Gemini providers with SSE streaming + tool use; scripted mock |
 | `ghosthand-agent` | The streaming agent loop: act-while-streaming, steering, pause/resume, coordinate mapping, image pruning |
-| `ghosthand-overlay` | Shaped click-through overlay (`tiny-skia` + X SHAPE) with Stop button |
+| `ghosthand-overlay` | Click-through overlay drawn with `tiny-skia`; a native window per OS (X11 SHAPE, Windows layered window, macOS `NSWindow`) with the Stop button |
 | `ghosthand-voice` | Mic capture, VAD, speech-to-text (OpenAI-compatible / Gemini), spoken control |
 | `ghosthand-server` | REST + SSE + WebSocket API (`axum`), OpenAPI |
 | `ghosthand-mcp` | MCP server (stdio + HTTP) |
@@ -436,7 +469,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 ## Honest limitations
 
 * **The built-in speech engine is opt-in and lightly tested on real audio.** It needs `--features local-stt` and a downloaded model (see above), adds about 40 MB to the binary, and was measured on one English clip on one machine. Azerbaijani goes through Whisper, which was **not tested on real Azerbaijani speech**. It decodes one thing at a time: while it transcribes a final request, partial transcripts are skipped rather than queued, and speech longer than 30 s is cut at 30 s. Only English (Moonshine) and Whisper-family models are offered; there is no streaming recogniser, so partials re-transcribe the utterance so far.
-* **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
+* **Windows and macOS are new and have not been exercised on real machines by the author** (see "How far each system is"). On Linux only X11 / XWayland is supported; pure-Wayland sessions are not (`doctor` says so).
 * **The screen sampler is not video either.** It is one frame a second at most, only while you speak, and it makes little difference to speed (see above).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **No echo cancellation.** Barge-in raises a threshold and the echo filter compares words, which helps but is not acoustic echo cancellation: on laptop speakers Ghosthand can still interrupt itself or miss you. Use headphones for hands-free barge-in, or keep `voice.barge_in = "off"`. Sentences are spoken in order as they complete; synthesising the next one while the current one plays is not done.

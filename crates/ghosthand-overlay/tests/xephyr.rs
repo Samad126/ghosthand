@@ -1,4 +1,5 @@
 //! Real-X11 overlay test on a nested Xephyr server (the real desktop is never touched).
+#![cfg(target_os = "linux")]
 
 use ghosthand_core::action::MouseButton;
 use ghosthand_core::geometry::{Point, Rect};

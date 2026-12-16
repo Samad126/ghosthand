@@ -596,9 +596,24 @@ impl Default for DeciderConfig {
     }
 }
 
+/// Updates: whether the desktop app looks for a newer release on start. It is the only thing
+/// Ghosthand contacts without being asked to do a task: one request to GitHub's release list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    pub check: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub update: UpdateConfig,
     pub decider: DeciderConfig,
     pub voice: VoiceConfig,
     pub provider: ProviderConfig,
@@ -617,10 +632,7 @@ impl Config {
     }
 
     pub fn default_path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join("ghosthand").join("config.toml"))
+        crate::paths::config_file()
     }
 
     pub fn load(path: &Path) -> Result<Self> {

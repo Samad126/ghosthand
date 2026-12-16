@@ -1,13 +1,11 @@
 //! Global kill switches that work without grabbing keys: a polling watcher that
 //! detects double-Escape and the session hotkey (Ctrl+Space).
 
+use crate::keysource;
 use ghosthand_core::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use x11rb::connection::Connection;
-use x11rb::protocol::xproto::ConnectionExt as _;
-use x11rb::rust_connection::RustConnection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
@@ -65,33 +63,12 @@ impl Drop for KillSwitch {
     }
 }
 
-fn pressed(map: &[u8], code: u8) -> bool {
-    map.get((code / 8) as usize)
-        .is_some_and(|b| b & (1 << (code % 8)) != 0)
-}
-
 /// Start watching. `on_trigger` runs on the watcher thread.
 pub fn spawn(on_trigger: impl Fn(Trigger) + Send + 'static) -> Result<KillSwitch> {
-    let (conn, _) = RustConnection::connect(None).map_err(Error::platform)?;
-    let setup = conn.setup();
-    let (min, max) = (setup.min_keycode, setup.max_keycode);
-    let map = conn
-        .get_keyboard_mapping(min, max - min + 1)
-        .map_err(Error::platform)?
-        .reply()
-        .map_err(Error::platform)?;
-    let per = map.keysyms_per_keycode as usize;
-    let find = |sym: u32| -> Vec<u8> {
-        map.keysyms
-            .chunks(per.max(1))
-            .enumerate()
-            .filter(|(_, c)| c.contains(&sym))
-            .map(|(i, _)| min + i as u8)
-            .collect()
-    };
-    let esc = find(0xff1b);
-    let ctrl = [find(0xffe3), find(0xffe4)].concat();
-    let space = find(0x20);
+    const ESC: u32 = 0xff1b;
+    const CTRL: [u32; 2] = [0xffe3, 0xffe4];
+    const SPACE: u32 = 0x20;
+    let mut keys = keysource::open(None, &[ESC, CTRL[0], CTRL[1], SPACE])?;
 
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
@@ -101,18 +78,14 @@ pub fn spawn(on_trigger: impl Fn(Trigger) + Send + 'static) -> Result<KillSwitch
             let mut esc_tap = DoubleTap::new(Duration::from_millis(600));
             let mut combo_was_down = false;
             while flag.load(Ordering::SeqCst) {
-                let Ok(cookie) = conn.query_keymap() else {
+                if !keys.refresh() {
                     break;
-                };
-                let Ok(reply) = cookie.reply() else { break };
-                let keys = &reply.keys;
+                }
                 let now = Instant::now();
-                let esc_down = esc.iter().any(|c| pressed(keys, *c));
-                if esc_tap.update(esc_down, now) {
+                if esc_tap.update(keys.held(ESC), now) {
                     on_trigger(Trigger::DoubleEscape);
                 }
-                let combo = ctrl.iter().any(|c| pressed(keys, *c))
-                    && space.iter().any(|c| pressed(keys, *c));
+                let combo = CTRL.iter().any(|c| keys.held(*c)) && keys.held(SPACE);
                 if combo && !combo_was_down {
                     on_trigger(Trigger::SessionHotkey);
                 }
@@ -229,37 +202,15 @@ impl Chord {
 
 /// Watch for `chord` and call `on_press` once each time it is pressed (not while held). Like the
 /// kill switch this only reads the key state: the keys still reach the focused application too,
-/// so pick a combination nothing else uses. `display` is the X display (`None` = `$DISPLAY`).
-/// Dropping the returned handle stops the watcher.
+/// so pick a combination nothing else uses. `display` is the X display on Linux (`None` =
+/// `$DISPLAY`) and is ignored elsewhere. Dropping the returned handle stops the watcher.
 pub fn spawn_hotkey(
     display: Option<&str>,
     chord: Chord,
     on_press: impl Fn() + Send + 'static,
 ) -> Result<KillSwitch> {
-    let (conn, _) = RustConnection::connect(display).map_err(Error::platform)?;
-    let setup = conn.setup();
-    let (min, max) = (setup.min_keycode, setup.max_keycode);
-    let map = conn
-        .get_keyboard_mapping(min, max - min + 1)
-        .map_err(Error::platform)?
-        .reply()
-        .map_err(Error::platform)?;
-    let per = map.keysyms_per_keycode as usize;
-    let codes: std::collections::HashMap<u32, Vec<u8>> = chord
-        .keysyms()
-        .into_iter()
-        .map(|sym| {
-            let c = map
-                .keysyms
-                .chunks(per.max(1))
-                .enumerate()
-                .filter(|(_, c)| c.contains(&sym))
-                .map(|(i, _)| min + i as u8)
-                .collect();
-            (sym, c)
-        })
-        .collect();
-    if codes.get(&chord.key).is_none_or(|c| c.is_empty()) {
+    let mut keys = keysource::open(display, &chord.keysyms())?;
+    if !keys.knows(chord.key) {
         return Err(Error::Unsupported(
             "that key is not on the current keyboard layout".into(),
         ));
@@ -272,17 +223,10 @@ pub fn spawn_hotkey(
             let mut was_down = false;
             let mut last_fire: Option<Instant> = None;
             while flag.load(Ordering::SeqCst) {
-                let Ok(cookie) = conn.query_keymap() else {
+                if !keys.refresh() {
                     break;
-                };
-                let Ok(reply) = cookie.reply() else { break };
-                let keys = reply.keys;
-                let down = |sym: u32| {
-                    codes
-                        .get(&sym)
-                        .is_some_and(|cs| cs.iter().any(|c| pressed(&keys, *c)))
-                };
-                let now = chord.is_down(&down);
+                }
+                let now = chord.is_down(&|sym| keys.held(sym));
                 // One call per press, and never twice within 300 ms (key bounce).
                 if now
                     && !was_down

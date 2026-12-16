@@ -1,5 +1,6 @@
 //! Integration tests against a nested Xephyr server, so the real desktop is never touched.
 //! Skipped automatically when Xephyr is not installed.
+#![cfg(target_os = "linux")]
 
 use ghosthand_core::action::MouseButton;
 use ghosthand_core::geometry::{Point, Rect};

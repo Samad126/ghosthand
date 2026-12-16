@@ -58,6 +58,7 @@ pub struct App {
     hotkey_problem: Option<String>,
     /// Settings > Voice hotkey > Record is waiting for the next key combination.
     recording_hotkey: bool,
+    updater: crate::updater::Updater,
 }
 
 impl App {
@@ -85,15 +86,19 @@ impl App {
             notice: None,
             was_running: false,
             we_minimized: false,
-            monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
+            monitors: ghosthand_platform::query_monitors(None).unwrap_or_default(),
             speech: Default::default(),
             focus_input: false,
             hotkey_text: String::new(),
             hotkey_problem: None,
             recording_hotkey: false,
+            updater: Default::default(),
         };
         app.hotkey_text = app.cfg.voice.hotkey.clone().unwrap_or_default();
         app.apply_hotkey();
+        if app.cfg.update.check {
+            app.updater.check(&cc.egui_ctx);
+        }
         app
     }
 
@@ -264,8 +269,8 @@ impl App {
                             self.page = page;
                             if page == Page::Settings {
                                 // Docking/undocking changes the list; re-read it each visit.
-                                self.monitors = ghosthand_platform::x11::query_monitors(None)
-                                    .unwrap_or_default();
+                                self.monitors =
+                                    ghosthand_platform::query_monitors(None).unwrap_or_default();
                             }
                             if page == Page::Check
                                 && !self.checking
@@ -877,6 +882,9 @@ impl App {
             });
 
             ui.add_space(18.0);
+            self.updater.settings_ui(ui, &mut self.cfg.update.check);
+
+            ui.add_space(18.0);
             let root = ghosthand_voice::models::model_root(self.cfg.voice.model_dir.as_deref());
             self.speech.ui(ui, &root);
 
@@ -1032,6 +1040,12 @@ impl eframe::App for App {
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
             self.new_task();
         }
+        let badge = self.state_badge();
+        egui::Panel::top("titlebar")
+            .exact_size(crate::titlebar::HEIGHT)
+            .frame(Frame::new().fill(RAIL))
+            .show_separator_line(false)
+            .show(ui, |ui| crate::titlebar::show(ui, badge));
         egui::Panel::left("rail")
             .exact_size(204.0)
             .frame(Frame::new().fill(RAIL))
@@ -1044,11 +1058,17 @@ impl eframe::App for App {
                 top: 22,
                 bottom: 16,
             }))
-            .show(ui, |ui| match self.page {
-                Page::Run => self.run_page(ui),
-                Page::Settings => self.settings_page(ui),
-                Page::Check => self.check_page(ui),
+            .show(ui, |ui| {
+                if self.page != Page::Settings {
+                    self.updater.notice_ui(ui);
+                }
+                match self.page {
+                    Page::Run => self.run_page(ui),
+                    Page::Settings => self.settings_page(ui),
+                    Page::Check => self.check_page(ui),
+                }
             });
+        crate::titlebar::resize_edges(ui.ctx());
     }
 }
 

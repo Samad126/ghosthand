@@ -13,6 +13,8 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
+use super::SurfaceEvent;
+
 fn xe(e: impl std::fmt::Display) -> Error {
     Error::platform(e)
 }
@@ -39,7 +41,13 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(display: Option<&str>, w: u32, h: u32, events: EventMask) -> Result<Self> {
+    /// `interactive` surfaces receive mouse presses (see [`Surface::events`]).
+    pub fn new(display: Option<&str>, w: u32, h: u32, interactive: bool) -> Result<Self> {
+        let events = if interactive {
+            EventMask::BUTTON_PRESS | EventMask::EXPOSURE
+        } else {
+            EventMask::EXPOSURE
+        };
         let (conn, n) = RustConnection::connect(display).map_err(xe)?;
         use x11rb::connection::RequestConnection;
         conn.extension_information(shape::X11_EXTENSION_NAME)
@@ -277,28 +285,43 @@ impl Surface {
         self.conn.flush().map_err(xe)
     }
 
-    /// Drain pending events; repaints the last image on `Expose`.
-    pub fn events(&mut self) -> Result<Vec<Event>> {
+    /// Drain pending events; repaints the last image on `Expose`. Only mouse presses are
+    /// reported.
+    pub fn events(&mut self) -> Result<Vec<SurfaceEvent>> {
         let mut out = vec![];
         while let Some(ev) = self.conn.poll_for_event().map_err(xe)? {
-            if matches!(ev, Event::Expose(_)) {
-                if let (true, Some(img)) = (self.mapped, self.last.clone()) {
-                    let stride = (self.w as usize * self.bpp).div_ceil(self.z_pad) * self.z_pad / 8;
-                    self.put(
-                        self.win,
-                        self.gc,
-                        self.depth,
-                        ImageFormat::Z_PIXMAP,
-                        &img,
-                        stride,
-                    )?;
-                    self.conn.flush().map_err(xe)?;
+            match ev {
+                Event::Expose(_) => {
+                    if let (true, Some(img)) = (self.mapped, self.last.clone()) {
+                        let stride =
+                            (self.w as usize * self.bpp).div_ceil(self.z_pad) * self.z_pad / 8;
+                        self.put(
+                            self.win,
+                            self.gc,
+                            self.depth,
+                            ImageFormat::Z_PIXMAP,
+                            &img,
+                            stride,
+                        )?;
+                        self.conn.flush().map_err(xe)?;
+                    }
                 }
+                Event::ButtonPress(b) => out.push(SurfaceEvent::Press(ghosthand_core::Point::new(
+                    b.event_x as i32,
+                    b.event_y as i32,
+                ))),
+                _ => {}
             }
-            out.push(ev);
         }
         Ok(out)
     }
+}
+
+/// The size of the whole desktop, in pixels.
+pub fn screen_size(display: Option<&str>) -> Result<(u32, u32)> {
+    let (conn, n) = RustConnection::connect(display).map_err(xe)?;
+    let s = &conn.setup().roots[n];
+    Ok((s.width_in_pixels as u32, s.height_in_pixels as u32))
 }
 
 impl Drop for Surface {

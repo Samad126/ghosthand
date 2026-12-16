@@ -166,6 +166,16 @@ enum Cmd {
         /// With --listen: off | auto | always (see voice.barge_in)
         #[arg(long)]
         barge_in: Option<String>,
+        /// Windows: detach from the console window (used by start-at-login)
+        #[arg(long, hide = true)]
+        no_console: bool,
+    },
+    /// Update Ghosthand to the newest release (downloads the installer for this system, checks
+    /// it, and runs it).
+    Update {
+        /// Only say whether a newer version exists
+        #[arg(long)]
+        check: bool,
     },
     /// Show whether `ghosthand up` is running, and where.
     Status {
@@ -175,7 +185,8 @@ enum Cmd {
     },
     /// Stop the running `ghosthand up` instance.
     Down,
-    /// Start `ghosthand up` at login (an XDG autostart entry in ~/.config/autostart).
+    /// Start `ghosthand up` at login (Linux: an XDG autostart entry; macOS: a LaunchAgent;
+    /// Windows: a Run registry value).
     Autostart {
         #[command(subcommand)]
         cmd: AutostartCmd,
@@ -258,8 +269,21 @@ fn init_logging(verbose: u8) {
         .init();
 }
 
+fn main() -> ExitCode {
+    // On macOS the overlay needs the main thread for AppKit, so the program runs on a worker
+    // thread there (only when the experimental overlay is switched on; see the overlay crate).
+    #[cfg(target_os = "macos")]
+    {
+        ghosthand_overlay::surface::run_with_main_loop(real_main)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        real_main()
+    }
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn real_main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     match dispatch(cli).await {
@@ -333,7 +357,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             stt_local,
             stt_language,
             barge_in,
+            no_console,
         } => {
+            if no_console {
+                detach_console();
+            }
             let flags = ListenFlags {
                 early,
                 speak,
@@ -343,6 +371,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             };
             cmd_up(&common, &model, bind, listen.then_some(flags)).await
         }
+        Cmd::Update { check } => cmd_update(check).await,
         Cmd::Status { show_token } => cmd_status(show_token).await,
         Cmd::Down => cmd_down().await,
         Cmd::Autostart { cmd } => cmd_autostart(cmd),
@@ -695,8 +724,24 @@ fn start_voice(
     })
 }
 
-/// Resolves when the process is asked to end: Ctrl+C, or SIGTERM (what `ghosthand down` sends).
-async fn shutdown_signal() {
+/// Resolves when the process is asked to end: Ctrl+C, or what `ghosthand down` sends (SIGTERM,
+/// or a request file on Windows).
+async fn shutdown_signal(up: bool) {
+    // Windows has no SIGTERM: `ghosthand down` leaves a request file, which `up` polls for.
+    #[cfg(not(unix))]
+    if up {
+        let dir = instance::default_dir();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                while !instance::take_shutdown_request(&dir) {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                }
+            } => {}
+        }
+        return;
+    }
+    let _ = up;
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -907,7 +952,7 @@ async fn serve_instance(
     }
     std::io::stdout().flush().ok();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(up.is_some()))
         .await?;
     drop(hotkey_watch);
     if let Some(mut v) = voice.lock().unwrap().take() {
@@ -1179,20 +1224,60 @@ async fn cmd_status(show_token: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Windows: let go of the console so no window stays open when started at login.
+fn detach_console() {
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::System::Console::FreeConsole();
+    }
+}
+
+async fn cmd_update(check_only: bool) -> Result<ExitCode> {
+    use ghosthand_cli::update::{self, Installed, Product};
+    let current = update::current_version();
+    let Some(found) = update::check(Product::Cli).await? else {
+        println!("ghosthand {current} is the newest version");
+        return Ok(ExitCode::SUCCESS);
+    };
+    println!(
+        "ghosthand {} is available (you have {current})",
+        found.version
+    );
+    if check_only {
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!("downloading {} ...", found.asset.name);
+    let file = update::download(&found).await?;
+    println!("checked against SHA256SUMS; starting the installer");
+    match update::install(Product::Cli, &file)? {
+        Installed::ExitNow => {
+            println!("the installer is running; this program now exits so it can replace files")
+        }
+        Installed::Manual(note) => println!("{note}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn cmd_down() -> Result<ExitCode> {
     let dir = instance::default_dir();
     let Some(s) = instance::discover(&dir) else {
         println!("ghosthand is not running");
         return Ok(ExitCode::SUCCESS);
     };
-    // SIGTERM is handled: the instance stops its tasks, closes the overlay and removes its state.
-    let status = std::process::Command::new("kill")
-        .args(["-TERM", &s.pid.to_string()])
-        .status()
-        .context("cannot run `kill`")?;
-    if !status.success() {
-        bail!("could not signal process {}", s.pid);
+    // The instance stops its tasks, closes the overlay and removes its state: on Unix it handles
+    // SIGTERM; where there are no signals (Windows) it watches for a request file.
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("kill")
+            .args(["-TERM", &s.pid.to_string()])
+            .status()
+            .context("cannot run `kill`")?;
+        if !status.success() {
+            bail!("could not signal process {}", s.pid);
+        }
     }
+    #[cfg(not(unix))]
+    instance::request_shutdown(&dir).context("cannot ask the instance to stop")?;
     for _ in 0..100 {
         if instance::discover(&dir).is_none() {
             println!("ghosthand stopped");
@@ -1204,23 +1289,22 @@ async fn cmd_down() -> Result<ExitCode> {
 }
 
 fn cmd_autostart(cmd: AutostartCmd) -> Result<ExitCode> {
-    let path = autostart::entry_path()
-        .ok_or_else(|| anyhow!("cannot find the autostart directory (HOME is not set)"))?;
     match cmd {
         AutostartCmd::Enable { args } => {
             let exe = std::env::current_exe().context("cannot find this executable")?;
-            autostart::enable(&path, &exe, &args)?;
-            println!("ghosthand will start at login: {}", path.display());
+            let at = autostart::enable_here(&exe, &args).context("cannot enable start at login")?;
+            println!("ghosthand will start at login: {at}");
         }
         AutostartCmd::Disable => {
-            if autostart::disable(&path)? {
-                println!("removed {}", path.display());
+            let at = autostart::location().unwrap_or_default();
+            if autostart::disable_here().context("cannot disable start at login")? {
+                println!("removed {at}");
             } else {
                 println!("it was not enabled");
             }
         }
         AutostartCmd::Status => {
-            let on = path.exists();
+            let on = autostart::is_enabled();
             println!("start at login: {}", if on { "on" } else { "off" });
             return Ok(ExitCode::from(if on { 0 } else { 1 }));
         }

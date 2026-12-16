@@ -38,13 +38,27 @@ tokio = { workspace = true, features = ["io-std", "io-util"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true
 ghosthand-sdk = { path = "../ghosthand-sdk" }
 tempfile = "3"
 wiremock = "0.6"
-sha2 = "0.10"
 
 [lints]
 workspace = true
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_Console"] }
+
+# `cargo deb -p ghosthand-cli` (see .github/workflows/release.yml)
+[package.metadata.deb]
+name = "ghosthand"
+maintainer = "Ghosthand contributors"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+extended-description = "Ghosthand looks at your screen, listens or reads, and clicks, types and scrolls for you. This package is the command-line tool: run tasks, serve the API, MCP server, voice mode."
+assets = [["target/release/ghosthand", "usr/bin/", "755"]]

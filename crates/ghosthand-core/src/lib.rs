@@ -18,6 +18,7 @@ pub mod mock;
 pub mod model;
 pub mod monitors;
 pub mod overlay;
+pub mod paths;
 pub mod platform;
 pub mod safety;
 pub mod sse;

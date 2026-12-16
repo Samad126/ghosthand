@@ -127,18 +127,30 @@ pub fn run(config_path: Option<&Path>) -> bool {
     !failed
 }
 
+/// The name of the "desktop backend" row (the Linux one keeps its historical name).
+fn backend_row() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "x11 + XTEST"
+    } else {
+        "desktop"
+    }
+}
+
 /// Run every environment check.
 pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
     let mut r = Report { rows: vec![] };
 
     // Session type
-    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());
-    let display = std::env::var("DISPLAY").ok();
-    match (&display, std::env::var_os("WAYLAND_DISPLAY").is_some()) {
-        (Some(d), false) => r.add(Level::Ok, "display", format!("X11 on {d} (session: {session})")),
-        (Some(d), true) => r.add(Level::Warn, "display", format!("Wayland session with XWayland ({d}); only X11/XWayland windows can be controlled reliably")),
-        (None, true) => r.add(Level::Fail, "display", "Wayland-only session: DISPLAY is not set. Ghosthand needs X11 or XWayland for now"),
-        (None, false) => r.add(Level::Fail, "display", "DISPLAY is not set (no graphical session?)"),
+    #[cfg(target_os = "linux")]
+    {
+        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());
+        let display = std::env::var("DISPLAY").ok();
+        match (&display, std::env::var_os("WAYLAND_DISPLAY").is_some()) {
+            (Some(d), false) => r.add(Level::Ok, "display", format!("X11 on {d} (session: {session})")),
+            (Some(d), true) => r.add(Level::Warn, "display", format!("Wayland session with XWayland ({d}); only X11/XWayland windows can be controlled reliably")),
+            (None, true) => r.add(Level::Fail, "display", "Wayland-only session: DISPLAY is not set. Ghosthand needs X11 or XWayland for now"),
+            (None, false) => r.add(Level::Fail, "display", "DISPLAY is not set (no graphical session?)"),
+        }
     }
 
     // Platform
@@ -150,7 +162,7 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 .unwrap_or_default();
             r.add(
                 Level::Ok,
-                "x11 + XTEST",
+                backend_row(),
                 format!("connected, screen {size}, input injection available"),
             );
             let t = std::time::Instant::now();
@@ -195,7 +207,22 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 ),
                 Err(e) => r.add(Level::Warn, "monitors", e.to_string()),
             }
-            if cfg!(feature = "atspi") {
+            if cfg!(not(target_os = "linux")) {
+                // Other systems report their own accessibility state through the backend.
+                if p.a11y_available() {
+                    r.add(
+                        Level::Ok,
+                        "accessibility controls",
+                        "available: the model gets a numbered list of the focused app's controls",
+                    );
+                } else {
+                    r.add(
+                        Level::Warn,
+                        "accessibility controls",
+                        "not available on this system yet; screenshots still work",
+                    );
+                }
+            } else if cfg!(feature = "atspi") {
                 if p.a11y_available() {
                     r.add(Level::Ok, "accessibility controls", "AT-SPI bus reachable: the model gets a numbered list of the focused app's controls (`ghosthand controls` shows it)");
                 } else {
@@ -208,27 +235,30 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                     "this build has no AT-SPI support (built without the `atspi` feature)",
                 );
             }
-            let apps =
-                ghosthand_platform::apps::count_entries(&ghosthand_platform::apps::data_dirs());
-            r.add(
-                if apps > 0 { Level::Ok } else { Level::Warn },
-                "open <app> commands",
-                if apps > 0 {
-                    format!("{apps} desktop entries found (\"open firefox\" launches without the model)")
-                } else {
-                    "no .desktop entries found; \"open <app>\" will be left to the model".to_string()
-                },
-            );
-            match p.list_windows() {
-                Ok(w) if !w.is_empty() => r.add(
-                    Level::Ok,
-                    "window list",
-                    format!("{} windows (EWMH window manager)", w.len()),
+            match ghosthand_platform::count_launchable_apps() {
+                Some(apps) => r.add(
+                    if apps > 0 { Level::Ok } else { Level::Warn },
+                    "open <app> commands",
+                    if apps > 0 {
+                        format!("{apps} applications found (\"open firefox\" launches without the model)")
+                    } else {
+                        "no applications found; \"open <app>\" will be left to the model".to_string()
+                    },
                 ),
+                None => r.add(
+                    Level::Warn,
+                    "open <app> commands",
+                    "not available on this system; \"open <app>\" will be left to the model",
+                ),
+            }
+            match p.list_windows() {
+                Ok(w) if !w.is_empty() => {
+                    r.add(Level::Ok, "window list", format!("{} windows", w.len()))
+                }
                 Ok(_) => r.add(
                     Level::Warn,
                     "window list",
-                    "no windows reported; is an EWMH window manager running?",
+                    "no windows reported (on Linux: is an EWMH window manager running?)",
                 ),
                 Err(e) => r.add(Level::Warn, "window list", e.to_string()),
             }
@@ -237,7 +267,7 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 Err(e) => r.add(Level::Warn, "clipboard", e.to_string()),
             }
         }
-        Err(e) => r.add(Level::Fail, "x11 + XTEST", e.to_string()),
+        Err(e) => r.add(Level::Fail, backend_row(), e.to_string()),
     }
 
     // Overlay
@@ -246,7 +276,7 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
             r.add(
                 Level::Ok,
                 "overlay",
-                "X SHAPE available (click-through overlay and Stop button will work)",
+                "click-through overlay and Stop button will work",
             );
             o.shutdown();
         }
@@ -268,12 +298,21 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
     }
 
     // Voice
-    match ghosthand_voice::mic::detect_recorder(None) {
-        Some(c) => r.add(Level::Ok, "microphone", format!("recorder: {}", c[0])),
-        None => r.add(
+    match (
+        ghosthand_voice::mic::detect_recorder(None),
+        ghosthand_voice::mic::native_input_name(),
+    ) {
+        (Some(c), _) => r.add(Level::Ok, "microphone", format!("recorder: {}", c[0])),
+        (None, Some(name)) => r.add(Level::Ok, "microphone", format!("input device: {name}")),
+        (None, None) if cfg!(target_os = "linux") => r.add(
             Level::Warn,
             "microphone",
             "no arecord/parecord found (install alsa-utils or pulseaudio-utils for voice mode)",
+        ),
+        (None, None) => r.add(
+            Level::Warn,
+            "microphone",
+            "no microphone found (check the system sound settings and that Ghosthand may use the microphone)",
         ),
     }
 
@@ -353,6 +392,14 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
         let player = ghosthand_voice::tts::detect_player();
         match (local, player) {
             (Some(c), _) => r.add(Level::Ok, "spoken replies", format!("speech command: {}", c[0])),
+            (None, _) if ghosthand_voice::tts::builtin_voice().is_some() => r.add(
+                Level::Ok,
+                "spoken replies",
+                format!(
+                    "built-in voice: {}",
+                    ghosthand_voice::tts::builtin_voice().unwrap_or_default()
+                ),
+            ),
             (None, Some(p)) => r.add(
                 Level::Ok,
                 "spoken replies",
