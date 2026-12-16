@@ -91,6 +91,9 @@ jobs:
 
   macos:
     needs: version
+    # Set the repository variable SKIP_MACOS to "true" to release without macOS (for example when
+    # GitHub has no macOS runners free); remove it again to build macOS.
+    if: ${{ vars.SKIP_MACOS != 'true' }}
     runs-on: macos-15
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -197,7 +200,8 @@ jobs:
           path: dist/*
 
   release:
-    if: github.ref_type == 'tag'
+    # macOS is optional: a release goes out with whatever built, as long as Windows and Linux did.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result != 'failure' }}
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
