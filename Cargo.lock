@@ -1708,6 +1708,7 @@ dependencies = [
 name = "ghosthand-overlay"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "font8x8",
  "ghosthand-core",
  "ghosthand-platform",

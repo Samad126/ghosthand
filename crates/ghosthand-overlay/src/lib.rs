@@ -1,10 +1,17 @@
 //! A native, click-through screen overlay for X11.
 //!
+//! The AI cursor ([`cursor`]) and the top bar ([`bar`]) are separate small windows so they can
+//! animate cheaply; this window carries boxes, arrows, captions and the "agent active" frame.
+//!
 //! One override-redirect window covers the screen. Its **bounding shape** is cut to exactly the
 //! pixels we draw (so it works without a compositing manager and never hides your desktop),
 //! and its **input shape** is empty except for the Stop button, so everything else clicks through.
 
+pub mod bar;
+pub mod cursor;
+pub mod font;
 pub mod render;
+pub mod surface;
 
 use ghosthand_core::geometry::Rect;
 use ghosthand_core::overlay::{Color, Overlay, OverlayId, OverlayItem};
@@ -30,13 +37,14 @@ enum Cmd {
     Remove(OverlayId),
     Clear,
     Stop,
-    SetStopButton(bool),
     SetActive(Option<Color>),
 }
 
 type StopCallback = Box<dyn Fn() + Send + Sync>;
 
 pub struct X11Overlay {
+    cursor: cursor::AiCursor,
+    bar: bar::TopBar,
     tx: Mutex<mpsc::Sender<Cmd>>,
     next_id: AtomicU64,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
@@ -54,6 +62,8 @@ impl X11Overlay {
             })?;
         let (tx, rx) = mpsc::channel();
         let on_stop: Arc<Mutex<Option<StopCallback>>> = Arc::new(Mutex::new(None));
+        let cursor = cursor::AiCursor::start(display)?;
+        let bar = bar::TopBar::start(display, on_stop.clone())?;
         let cb = on_stop.clone();
         let handle = std::thread::Builder::new()
             .name("ghosthand-overlay".into())
@@ -64,6 +74,8 @@ impl X11Overlay {
             })
             .map_err(Error::platform)?;
         Ok(Arc::new(Self {
+            cursor,
+            bar,
             tx: Mutex::new(tx),
             next_id: AtomicU64::new(1),
             on_stop,
@@ -84,9 +96,15 @@ impl X11Overlay {
         *self.on_stop.lock().unwrap() = Some(Box::new(f));
     }
 
-    /// Show or hide the Stop button (it is the only part of the overlay that takes clicks).
+    /// Show or hide the Stop button in the top bar (the only part of the overlay that takes clicks).
     pub fn set_stop_button(&self, visible: bool) -> Result<()> {
-        self.send(Cmd::SetStopButton(visible))
+        self.bar.set_stop_visible(visible);
+        Ok(())
+    }
+
+    /// Show the pulsing mic indicator in the top bar (voice mode).
+    pub fn set_listening(&self, on: bool) {
+        self.bar.set_listening(on);
     }
 
     /// Frame the whole screen in `color` while the agent is working; `None` removes it.
@@ -112,13 +130,20 @@ impl Drop for X11Overlay {
 impl Overlay for X11Overlay {
     fn draw(&self, item: OverlayItem) -> Result<OverlayId> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        self.send(Cmd::Draw(id, item))?;
+        match item {
+            OverlayItem::Cursor { at } => self.cursor.move_to(at),
+            OverlayItem::Click { at } => self.cursor.click(at),
+            OverlayItem::Bar { text } | OverlayItem::Status { text } => self.bar.set_text(text),
+            other => self.send(Cmd::Draw(id, other))?,
+        }
         Ok(id)
     }
     fn remove(&self, id: OverlayId) -> Result<()> {
         self.send(Cmd::Remove(id))
     }
     fn clear(&self) -> Result<()> {
+        self.cursor.hide();
+        self.bar.set_text("");
         self.send(Cmd::Clear)
     }
 }
@@ -210,7 +235,7 @@ fn run(
     conn.flush().map_err(xe)?;
 
     let mut items: Vec<Live> = vec![];
-    let mut stop_button = false;
+    let stop_button = false; // the Stop button lives in the top bar now
     let mut frame: Option<Color> = None;
     let mut dirty = true;
     let mut mapped = false;
@@ -270,7 +295,6 @@ fn run(
                         }
                         Cmd::Remove(id) => items.retain(|l| l.id != id),
                         Cmd::Clear => items.clear(),
-                        Cmd::SetStopButton(v) => stop_button = v,
                         Cmd::SetActive(c) => frame = c,
                         Cmd::Stop => {
                             let _ = conn.destroy_window(win);

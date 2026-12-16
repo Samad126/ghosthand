@@ -333,8 +333,18 @@ impl Engine {
         let (etx, mut erx) = mpsc::unbounded_channel();
         let shared = self.shared.clone();
         let ctx = self.ctx.clone();
+        let bar_overlay = self.overlay.lock().unwrap().clone();
+        if let Some(o) = &bar_overlay {
+            o.set_listening(true);
+        }
         self.rt.spawn(async move {
             while let Some(e) = erx.recv().await {
+                // Live transcript in the floating top bar.
+                if let (Some(o), VoiceEvent::Partial(t) | VoiceEvent::Transcript(t)) =
+                    (&bar_overlay, &e)
+                {
+                    let _ = o.draw(ghosthand_core::overlay::OverlayItem::Bar { text: t.clone() });
+                }
                 let line = match e {
                     VoiceEvent::Partial(t) => format!("… {t}"),
                     VoiceEvent::Transcript(t) => format!("“{t}”"),
@@ -372,6 +382,14 @@ impl Engine {
             v.task.abort();
         }
         self.shared.lock().unwrap().listening = false;
+        if let Some(o) = self.overlay.lock().unwrap().as_ref() {
+            o.set_listening(false);
+            if !self.is_running() {
+                let _ = o.draw(ghosthand_core::overlay::OverlayItem::Bar {
+                    text: String::new(),
+                });
+            }
+        }
     }
 }
 

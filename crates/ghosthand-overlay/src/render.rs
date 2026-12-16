@@ -64,6 +64,11 @@ fn glyph_bits(c: char) -> [u8; 8] {
         .unwrap_or([0x7E, 0x81, 0xA5, 0x81, 0xBD, 0x99, 0x81, 0x7E])
 }
 
+/// Bitmap-font text (fallback when no system font is available).
+pub fn draw_bitmap_text(pm: &mut Pixmap, x: i32, y: i32, text: &str, c: Color) {
+    draw_text(pm, x, y, text, c);
+}
+
 pub fn text_size(text: &str) -> (i32, i32) {
     (
         text.chars().count() as i32 * GLYPH * TEXT_SCALE,
@@ -195,6 +200,8 @@ fn draw_item(pm: &mut Pixmap, item: &OverlayItem, screen: (u32, u32)) {
             let x = ((screen.0 as i32 - w) / 2).max(8);
             label(pm, x, 10, text, WHITE, DARK);
         }
+        // These three live in their own small windows (see `cursor` and `bar`).
+        OverlayItem::Cursor { .. } | OverlayItem::Click { .. } | OverlayItem::Bar { .. } => {}
     }
 }
 

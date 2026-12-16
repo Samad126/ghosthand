@@ -146,7 +146,7 @@ mod tests {
     use crate::action::Action;
     use crate::config::{SafetyConfig, SpeedProfile};
     use crate::executor::Executor;
-    use crate::overlay::NullOverlay;
+    use crate::overlay::{NullOverlay, OverlayItem};
     use crate::safety::SafetyPolicy;
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
@@ -280,5 +280,65 @@ mod tests {
         let e = exec(m, SafetyConfig::default(), SpeedProfile::Fastest);
         let o = e.execute(&Action::Screenshot { region: None }).unwrap();
         assert_eq!(o.image.unwrap().mime, "image/jpeg");
+    }
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<OverlayItem>>);
+    impl crate::overlay::Overlay for Recorder {
+        fn draw(&self, item: OverlayItem) -> Result<u64> {
+            self.0.lock().unwrap().push(item);
+            Ok(1)
+        }
+        fn remove(&self, _: u64) -> Result<()> {
+            Ok(())
+        }
+        fn clear(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn mouse_actions_drive_the_ai_cursor_and_click_ripple() {
+        let rec = Arc::new(Recorder::default());
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let e = Executor::new(m, rec.clone(), SafetyPolicy::new(SafetyConfig::default()))
+            .with_speed(SpeedProfile::Fastest, 0.0);
+        e.execute(&Action::Click {
+            x: 10,
+            y: 20,
+            button: MouseButton::Left,
+            count: 2,
+        })
+        .unwrap();
+        e.execute(&Action::Drag {
+            from_x: 1,
+            from_y: 2,
+            to_x: 3,
+            to_y: 4,
+        })
+        .unwrap();
+        e.execute(&Action::Scroll {
+            x: 7,
+            y: 8,
+            dx: 0,
+            dy: 1,
+        })
+        .unwrap();
+        e.execute(&Action::MouseMove { x: 9, y: 9 }).unwrap();
+        e.execute(&Action::Type { text: "x".into() }).unwrap(); // no cursor for typing
+        let got = rec.0.lock().unwrap().clone();
+        let p = |x, y| Point::new(x, y);
+        assert_eq!(
+            got,
+            vec![
+                OverlayItem::Cursor { at: p(10, 20) },
+                OverlayItem::Click { at: p(10, 20) },
+                OverlayItem::Click { at: p(10, 20) }, // double click => two ripples
+                OverlayItem::Cursor { at: p(1, 2) },
+                OverlayItem::Cursor { at: p(3, 4) },
+                OverlayItem::Cursor { at: p(7, 8) },
+                OverlayItem::Cursor { at: p(9, 9) },
+            ]
+        );
     }
 }

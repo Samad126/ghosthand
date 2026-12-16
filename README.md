@@ -16,7 +16,7 @@ No Electron, no JavaScript, no web view. One `cargo build`.
 |---|---|
 | Acts while you're still talking | Tool calls execute **the moment they stream in**; `--early` also starts the task from the first words of a spoken request (`start_while_speaking`) |
 | Voice and text, switchable mid-session | `ghosthand listen` (mic → VAD → speech-to-text) and typed steering; both can redirect a running task |
-| On-screen overlays and annotations | Native shaped, click-through X11 overlay: click highlights, boxes, arrows, captions, a status line, and an "agent active" frame; drawable through the API |
+| On-screen overlays and annotations | Native shaped, click-through X11 overlay: a distinct **AI cursor** (an arrow tagged "ghosthand") that glides to each target and ripples on every click, a floating **top bar** with the current action or live voice transcript, a pulsing mic indicator and a Stop button, plus boxes, arrows, captions and an "agent active" frame — all drawable through the API |
 | Up to ~300 clicks/min, adjustable mouse speed | `careful` 60 / `default` 150 / `fastest` 300 clicks per minute caps, plus a `mouse_speed` multiplier (0 = teleport) |
 | Stop button, Escape ×2, session shortcut | On-screen **Stop** button, double-Escape, Ctrl+Space, spoken "stop", `POST …/stop`, `ghosthand stop`, Ctrl+C — all interrupt even a mouse move or a `wait` in flight; and it aborts if **you** grab the mouse |
 | (no API) | REST + SSE + WebSocket + MCP + Rust SDK + CLI + OpenAPI |
@@ -168,7 +168,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 * **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **Voice is speech-to-text based**, not a native audio model, so there is no text-to-speech reply yet.
-* The overlay is opaque 1-bit-shaped (works without a compositor); no translucency or anti-aliased edges.
+* The overlay is opaque and 1-bit-shaped (works without a compositor): no translucency, and the AI cursor's outer edge is slightly jagged. The AI cursor glides between actions but doesn't trace the exact path of the real pointer.
 * Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
 
 ## Development
