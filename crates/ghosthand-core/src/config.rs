@@ -337,6 +337,20 @@ pub enum TtsKind {
     Command,
 }
 
+/// Whether speaking over the agent interrupts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BargeIn {
+    /// The microphone is ignored while the agent speaks (the original behaviour).
+    #[default]
+    Off,
+    /// Speech must be clearly louder than the room to interrupt (a higher threshold while the
+    /// agent is talking), so its own voice through speakers is less likely to trigger it.
+    Auto,
+    /// Any speech interrupts.
+    Always,
+}
+
 /// Speech-to-text backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -380,6 +394,22 @@ pub struct VoiceConfig {
     pub tts_command: Option<String>,
     /// Longest reply to speak, in characters (longer ones are cut at a sentence).
     pub tts_max_chars: usize,
+    /// Keep all audio on this machine: speech-to-text (and a speech endpoint) must be a server on
+    /// a literal loopback address (127.0.0.1 or ::1); redirects and proxies are refused and no key
+    /// is sent.
+    pub local_only: bool,
+    /// Let the user interrupt spoken replies by talking (see [`BargeIn`]).
+    pub barge_in: BargeIn,
+    /// With `barge_in = "auto"`: how much louder than the normal threshold speech must be while
+    /// the agent is speaking.
+    pub barge_in_factor: f32,
+    /// A transcript that shares at least this fraction of its words with what the agent just said
+    /// is treated as its own echo and dropped.
+    pub echo_overlap: f32,
+    /// Speak the model's commentary sentence by sentence while it streams, not only the answer.
+    pub narrate: bool,
+    /// Extra single words or phrases that stop the running task (besides "stop", "cancel", …).
+    pub cancel_words: Vec<String>,
 }
 
 impl Default for VoiceConfig {
@@ -402,6 +432,15 @@ impl Default for VoiceConfig {
             tts_base_url: None,
             tts_command: None,
             tts_max_chars: 400,
+            local_only: false,
+            barge_in: BargeIn::Off,
+            barge_in_factor: 2.5,
+            echo_overlap: 0.6,
+            narrate: false,
+            cancel_words: ["halt", "stopp", "abbrechen", "iptal", "dur", "durdur"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }
@@ -542,6 +581,18 @@ mod tests {
         assert!(!c.agent.grid);
         assert_eq!(c.agent.keep_images, 4);
         assert_eq!(c.agent.grid_step, 100);
+    }
+
+    #[test]
+    fn voice_defaults_keep_the_old_behaviour() {
+        let v = VoiceConfig::default();
+        assert_eq!(v.barge_in, BargeIn::Off);
+        assert!(!v.local_only && !v.narrate);
+        assert!((v.echo_overlap - 0.6).abs() < 1e-6);
+        assert!(v.cancel_words.iter().any(|w| w == "abbrechen"));
+        let c = Config::from_toml("[voice]\nbarge_in = \"auto\"\nlocal_only = true\n").unwrap();
+        assert_eq!(c.voice.barge_in, BargeIn::Auto);
+        assert!(c.voice.local_only);
     }
 
     #[test]

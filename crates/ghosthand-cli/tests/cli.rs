@@ -763,3 +763,68 @@ fn modes_on_the_command_line() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+fn doctor_checks_the_local_only_speech_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |toml: &str| {
+        let cfg = dir.path().join("c.toml");
+        std::fs::write(&cfg, toml).unwrap();
+        let out = bin()
+            .arg("--config")
+            .arg(&cfg)
+            .arg("doctor")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    // A name instead of an address is refused, loudly.
+    let t = check("[voice]\nlocal_only = true\nbase_url = \"http://localhost:8178/v1\"\n");
+    assert!(
+        t.contains("local-only speech") && t.contains("IP address"),
+        "{t}"
+    );
+    // A loopback address with nothing listening is a warning with a hint.
+    let t = check("[voice]\nlocal_only = true\nbase_url = \"http://127.0.0.1:9/v1\"\n");
+    assert!(t.contains("nothing is listening"), "{t}");
+    // With a listener, it is fine.
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let t = check(&format!(
+        "[voice]\nlocal_only = true\nbase_url = \"http://127.0.0.1:{port}/v1\"\n"
+    ));
+    assert!(t.contains("audio never leaves this machine"), "{t}");
+    // Listening on the wrong thing: no base_url at all.
+    let t = check("[voice]\nlocal_only = true\n");
+    assert!(t.contains("needs voice.base_url"), "{t}");
+}
+
+#[test]
+fn listen_flags_are_validated_before_the_microphone_is_touched() {
+    let run = |extra: &[&str]| {
+        let mut c = bin();
+        c.args([
+            "--platform",
+            "mock",
+            "listen",
+            "--provider",
+            "mock",
+            "--no-overlay",
+        ])
+        .args(extra);
+        c.output().unwrap()
+    };
+    let out = run(&["--barge-in", "sideways"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--barge-in must be off, auto or always"));
+    // --stt-local without a local server configured is an error, not a silent fallback to the cloud.
+    let out = run(&["--stt-local"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("voice.base_url"), "{err}");
+    let help = bin().args(["listen", "--help"]).output().unwrap();
+    let help = String::from_utf8_lossy(&help.stdout);
+    for flag in ["--stt-local", "--stt-language", "--barge-in", "--speak"] {
+        assert!(help.contains(flag), "{flag} missing from listen --help");
+    }
+}

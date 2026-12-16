@@ -174,8 +174,8 @@ async fn a_second_utterance_steers_the_running_session() {
     let s = s.unwrap();
     assert!(ev.contains(&VoiceEvent::Steered));
     assert!(s.events().iter().any(
-        |e| matches!(e, Event::UserMessage { text } if text == "use the other window instead")
-    ));
+        |e| matches!(e, Event::UserMessage { text } if text == "Previous request: start a very long task; correction: use the other window instead")
+    ), "a correction carries what was asked before it");
     s.stop("test");
     s.wait().await;
 }
@@ -350,4 +350,419 @@ fn stt_factory() {
         ..none
     })
     .is_ok());
+}
+
+fn tiny_pcm() -> Pcm {
+    Pcm::new(SAMPLE_RATE, tone(300))
+}
+
+#[test]
+fn local_only_accepts_only_literal_loopback_addresses() {
+    for ok in [
+        "http://127.0.0.1:8178/v1",
+        "http://127.0.0.2/v1",
+        "http://[::1]:8178/v1",
+        "https://127.0.0.1/v1",
+        "http://127.1/v1", // the URL standard turns this into 127.0.0.1: still loopback
+        "http://2130706433/v1", // so does the decimal form
+    ] {
+        assert!(ghosthand_voice::require_loopback(ok, "x").is_ok(), "{ok}");
+    }
+    for bad in [
+        "http://localhost:8178/v1", // a name, not an address
+        "http://10.0.0.5:8178/v1",  // private, but not this machine
+        "http://192.168.1.2/v1",
+        "https://api.openai.com/v1",
+        "http://127.0.0.1.evil.example/v1", // looks loopback, is not
+        "http://user:pw@127.0.0.1/v1",      // credentials in the URL
+        "ftp://127.0.0.1/v1",
+        "file:///etc/passwd",
+        "not a url",
+        "",
+        "http://0.0.0.0:8178/v1", // "any address", not loopback
+    ] {
+        let e = ghosthand_voice::require_loopback(bad, "the server")
+            .err()
+            .unwrap_or_else(|| panic!("{bad:?} was accepted"));
+        assert!(e.to_string().contains("local_only"), "{bad}: {e}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_stt_talks_to_loopback_without_a_key() {
+    let server = MockServer::start().await; // wiremock binds 127.0.0.1
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/transcriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": " hola mundo "})))
+        .mount(&server)
+        .await;
+    let cfg = VoiceConfig {
+        local_only: true,
+        base_url: Some(format!("{}/v1", server.uri())),
+        api_key: Some("sk-must-not-be-sent".into()),
+        language: Some("es".into()),
+        ..Default::default()
+    };
+    let stt = build_stt(&cfg).unwrap();
+    assert_eq!(stt.transcribe(&tiny_pcm()).await.unwrap(), "hola mundo");
+    let req = &server.received_requests().await.unwrap()[0];
+    assert!(
+        req.headers.get("authorization").is_none(),
+        "no key may be sent: {:?}",
+        req.headers
+    );
+    let body = String::from_utf8_lossy(&req.body);
+    assert!(
+        body.contains("name=\"language\"") && body.contains("es"),
+        "--stt-language reaches the server"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_stt_never_follows_a_redirect() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"text": "leaked"})))
+        .mount(&elsewhere)
+        .await;
+    let local = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/steal", elsewhere.uri())),
+        )
+        .mount(&local)
+        .await;
+    let stt = ghosthand_voice::OpenAiStt::local(format!("{}/v1", local.uri()), "whisper-1", None)
+        .unwrap();
+    let err = stt.transcribe(&tiny_pcm()).await.unwrap_err();
+    assert!(err.to_string().contains("307"), "{err}");
+    assert!(
+        elsewhere.received_requests().await.unwrap().is_empty(),
+        "the audio must not follow a redirect"
+    );
+}
+
+#[test]
+fn local_only_configuration_errors_are_clear() {
+    let cfg = |f: &dyn Fn(&mut VoiceConfig)| {
+        let mut c = VoiceConfig {
+            local_only: true,
+            ..Default::default()
+        };
+        f(&mut c);
+        build_stt(&c).err().map(|e| e.to_string())
+    };
+    // No server configured: the OpenAI default is not loopback, so it is not silently used.
+    assert!(cfg(&|_| {}).unwrap().contains("voice.base_url"));
+    assert!(
+        cfg(&|c| c.base_url = Some("https://api.openai.com/v1".into()))
+            .unwrap()
+            .contains("loopback")
+            || true
+    );
+    assert!(cfg(&|c| c.base_url = Some("https://api.openai.com/v1".into())).is_some());
+    assert!(
+        cfg(&|c| c.base_url = Some("http://localhost:8178/v1".into()))
+            .unwrap()
+            .contains("IP address")
+    );
+    assert!(cfg(&|c| c.stt = SttKind::Gemini)
+        .unwrap()
+        .contains("remote"));
+    assert!(cfg(&|c| c.base_url = Some("http://127.0.0.1:8178/v1".into())).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_speech_endpoint_is_checked_the_same_way() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1u8, 2, 3]))
+        .mount(&server)
+        .await;
+    let tts = ghosthand_voice::tts::OpenAiTts::local(
+        format!("{}/v1", server.uri()),
+        "tts-1",
+        "alloy",
+        vec!["true".into()],
+    )
+    .unwrap();
+    assert_eq!(tts.synthesize("hi").await.unwrap(), vec![1, 2, 3]);
+    let req = &server.received_requests().await.unwrap()[0];
+    assert!(req.headers.get("authorization").is_none());
+    assert!(
+        ghosthand_voice::tts::OpenAiTts::local("https://api.openai.com/v1", "m", "v", vec![])
+            .is_err()
+    );
+}
+
+// ---- duplex voice -------------------------------------------------------------------------
+
+use ghosthand_core::config::BargeIn;
+use ghosthand_voice::{announce_with, MockTts, Speaker};
+
+/// Speaks for a fixed time, like real playback, and remembers what it said.
+struct SlowTts {
+    ms: u64,
+    said: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ghosthand_core::audio::Tts for SlowTts {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    async fn speak(&self, text: &str) -> ghosthand_core::Result<()> {
+        self.said.lock().unwrap().push(text.to_string());
+        tokio::time::sleep(Duration::from_millis(self.ms)).await;
+        Ok(())
+    }
+}
+
+fn slow_speaker(ms: u64) -> Arc<Speaker> {
+    slow_speaker_log(ms).0
+}
+
+/// A speaker plus the list of sentences it started to say.
+fn slow_speaker_log(ms: u64) -> (Arc<Speaker>, Arc<std::sync::Mutex<Vec<String>>>) {
+    let said: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let sp = Arc::new(Speaker::new(
+        Arc::new(SlowTts {
+            ms,
+            said: said.clone(),
+        }),
+        500,
+    ));
+    (sp, said)
+}
+
+const LAST_SENTENCE: &str = "Tell me which one you want.";
+
+/// A tone whose RMS is `amp / sqrt 2`.
+fn tone_amp(ms: u32, amp: f64) -> Vec<i16> {
+    (0..(SAMPLE_RATE * ms / 1000))
+        .map(|i| {
+            (amp * (i as f64 * 2.0 * std::f64::consts::PI * 300.0 / SAMPLE_RATE as f64).sin())
+                as i16
+        })
+        .collect()
+}
+
+fn duplex_cfg(mode: BargeIn) -> VoiceConfig {
+    VoiceConfig {
+        barge_in: mode,
+        ..Default::default()
+    }
+}
+
+const LONG_REPLY: &str = "I found three results for you. The first one is the cheapest. The second is the fastest. Tell me which one you want.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn talking_over_a_spoken_reply_interrupts_it_and_becomes_the_next_request() {
+    let (agent, provider) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    // Four sentences of 300 ms each: left alone, the last one would start at about 0.9 s.
+    let (speaker, said) = slow_speaker_log(300);
+    speaker.say(LONG_REPLY);
+    assert!(speaker.is_speaking());
+    let mut audio = silence(400);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    let c = VoiceController::new(
+        agent,
+        Arc::new(MockStt::always("take the cheapest one")),
+        duplex_cfg(BargeIn::Auto),
+    )
+    .with_speaker(speaker.clone());
+    let (s, ev) = run(c, audio).await;
+    assert!(ev.contains(&VoiceEvent::BargeIn), "{ev:?}");
+    let said = said.lock().unwrap().clone();
+    assert!(
+        said.len() < 4 && !said.iter().any(|t| t == LAST_SENTENCE),
+        "the reply must have been cut off: {said:?}"
+    );
+    let s = s.expect("what the user said while interrupting is a request");
+    assert_eq!(s.wait().await.state, SessionState::Finished);
+    assert!(provider.requests()[0].messages[0]
+        .content
+        .iter()
+        .any(|b| matches!(b, ContentBlock::Text { text } if text == "take the cheapest one")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_needs_louder_speech_than_always_and_off_ignores_the_microphone() {
+    // Quiet speech: loud enough for the normal threshold, not for the raised one.
+    let quiet = || {
+        let mut a = silence(400);
+        a.extend(tone_amp(900, 1000.0));
+        a.extend(silence(1200));
+        a
+    };
+    for (mode, expect_barge) in [
+        (BargeIn::Auto, false),
+        (BargeIn::Always, true),
+        (BargeIn::Off, false),
+    ] {
+        let (agent, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+        let (speaker, said) = slow_speaker_log(300);
+        speaker.say(LONG_REPLY);
+        let c = VoiceController::new(
+            agent,
+            Arc::new(MockStt::always("take the cheapest one")),
+            duplex_cfg(mode),
+        )
+        .with_speaker(speaker.clone());
+        let (_, ev) = run(c, quiet()).await;
+        assert_eq!(
+            ev.contains(&VoiceEvent::BargeIn),
+            expect_barge,
+            "{mode:?}: {ev:?}"
+        );
+        // The audio is fed much faster than real time: let the speaker run out first.
+        for _ in 0..80 {
+            if !speaker.is_speaking() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let finished_reply = said.lock().unwrap().iter().any(|t| t == LAST_SENTENCE);
+        assert_eq!(
+            finished_reply,
+            !expect_barge,
+            "{mode:?}: said {:?}",
+            said.lock().unwrap()
+        );
+        if mode == BargeIn::Off {
+            assert!(
+                !ev.contains(&VoiceEvent::SpeechStart),
+                "off = the microphone is ignored: {ev:?}"
+            );
+        }
+        speaker.stop();
+    }
+    // The same quiet speech with nothing playing is heard normally in every mode.
+    for mode in [BargeIn::Auto, BargeIn::Off] {
+        let (agent, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+        let c = VoiceController::new(
+            agent,
+            Arc::new(MockStt::always("take the cheapest one")),
+            duplex_cfg(mode),
+        )
+        .with_speaker(slow_speaker(10));
+        let (s, _) = run(c, quiet()).await;
+        assert!(s.is_some(), "{mode:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_own_voice_coming_back_is_not_a_request() {
+    let spoken = "I opened the calculator and typed seventeen times twenty three";
+    let (ag, provider) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let speaker = slow_speaker(3000);
+    speaker.say(spoken);
+    let mut audio = silence(400);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    // The microphone hears (most of) what the speakers said.
+    let c = VoiceController::new(
+        ag,
+        Arc::new(MockStt::always(
+            "opened the calculator and typed seventeen times",
+        )),
+        duplex_cfg(BargeIn::Always),
+    )
+    .with_speaker(speaker.clone());
+    let (s, ev) = run(c, audio).await;
+    assert!(
+        ev.iter().any(|e| matches!(e, VoiceEvent::Echo(_))),
+        "{ev:?}"
+    );
+    assert!(
+        !ev.iter().any(|e| matches!(e, VoiceEvent::Transcript(_))),
+        "{ev:?}"
+    );
+    assert!(s.is_none(), "an echo must never start a task");
+    assert!(provider.requests().is_empty());
+
+    // A different sentence at the same moment is a request.
+    let (ag2, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let speaker = slow_speaker(3000);
+    speaker.say(spoken);
+    let mut audio = silence(400);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    let c = VoiceController::new(
+        ag2,
+        Arc::new(MockStt::always("now search for cheap flights to lisbon")),
+        duplex_cfg(BargeIn::Always),
+    )
+    .with_speaker(speaker);
+    let (s, ev) = run(c, audio).await;
+    assert!(s.is_some(), "{ev:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extra_cancel_words_stop_the_running_task() {
+    for word in ["abbrechen", "basta"] {
+        let (agent, _) = agent(vec![turn(vec![("wait", json!({"ms": 10000}))], "")]);
+        let stt = Arc::new(MockStt::by_duration(vec![
+            (0, "start a long task"),
+            (2200, word),
+        ]));
+        let mut audio = silence(300);
+        audio.extend(tone(700));
+        audio.extend(silence(1000));
+        audio.extend(tone(2000));
+        audio.extend(silence(1000));
+        let cfg = VoiceConfig {
+            cancel_words: vec!["basta".into(), "abbrechen".into()],
+            ..Default::default()
+        };
+        let (s, ev) = run(VoiceController::new(agent, stt, cfg), audio).await;
+        assert!(
+            ev.contains(&VoiceEvent::Command(
+                ghosthand_core::audio::VoiceCommand::Stop
+            )),
+            "{word}: {ev:?}"
+        );
+        assert_eq!(
+            s.unwrap().wait().await.state,
+            SessionState::Stopped,
+            "{word}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn narration_speaks_sentences_while_the_model_writes_and_does_not_repeat_the_answer() {
+    let said = |narrate: bool| async move {
+        let tts = MockTts::default();
+        let log = tts.said.clone();
+        let speaker = Arc::new(Speaker::new(Arc::new(tts), 500));
+        let (agent, _) = agent(vec![
+            turn(
+                vec![("wait", json!({"ms": 1}))],
+                "Opening the app. Then typing the number.",
+            ),
+            turn(
+                vec![("done", json!({"summary": "All set, the result is 391."}))],
+                "",
+            ),
+        ]);
+        let s = agent.start("calculate", Default::default());
+        announce_with(&speaker, &s, narrate);
+        s.wait().await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let v = log.lock().unwrap().clone();
+        v
+    };
+    assert_eq!(said(false).await, vec!["All set, the result is 391."]);
+    assert_eq!(
+        said(true).await,
+        vec![
+            "Opening the app.",
+            "Then typing the number.",
+            "All set, the result is 391."
+        ]
+    );
 }

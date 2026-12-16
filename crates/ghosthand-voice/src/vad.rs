@@ -82,6 +82,12 @@ impl Vad {
         self.speaking
     }
 
+    /// Change how far above the noise floor speech must be (used to demand more while the agent
+    /// itself is talking). Takes effect from the next frame.
+    pub fn set_threshold(&mut self, threshold: f32) {
+        self.cfg.threshold = threshold;
+    }
+
     /// The utterance recorded so far (for partial transcription).
     pub fn snapshot(&self) -> Option<Pcm> {
         self.speaking

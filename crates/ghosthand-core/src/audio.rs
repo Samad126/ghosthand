@@ -150,10 +150,9 @@ pub enum VoiceCommand {
     Resume,
 }
 
-/// Recognise a bare spoken command (the whole utterance, ignoring case and punctuation).
-pub fn parse_command(text: &str) -> Option<VoiceCommand> {
-    let t: String = text
-        .to_lowercase()
+/// Lower-case, punctuation-free, single-spaced form of an utterance.
+fn normalize(text: &str) -> String {
+    text.to_lowercase()
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || c == ' ' {
@@ -165,14 +164,47 @@ pub fn parse_command(text: &str) -> Option<VoiceCommand> {
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+/// Recognise a bare spoken command (the whole utterance, ignoring case and punctuation).
+pub fn parse_command(text: &str) -> Option<VoiceCommand> {
+    parse_command_with(text, &[])
+}
+
+/// Like [`parse_command`], with extra words or phrases that also mean "stop" (other languages,
+/// house words: `voice.cancel_words`).
+pub fn parse_command_with(text: &str, extra_stop: &[String]) -> Option<VoiceCommand> {
+    let t = normalize(text);
     match t.as_str() {
         "stop" | "stop it" | "stop that" | "cancel" | "abort" | "never mind" | "nevermind"
         | "stop ghosthand" | "ghosthand stop" => Some(VoiceCommand::Stop),
         "pause" | "hold on" | "wait" | "pause ghosthand" => Some(VoiceCommand::Pause),
         "resume" | "continue" | "go on" | "carry on" | "keep going" => Some(VoiceCommand::Resume),
+        other if !other.is_empty() && extra_stop.iter().any(|w| normalize(w) == other) => {
+            Some(VoiceCommand::Stop)
+        }
         _ => None,
     }
+}
+
+/// How much of `heard` is covered by `spoken`: the fraction of the distinct words of `heard` that
+/// also occur in `spoken` (0.0 to 1.0). Used to recognise the agent's own voice coming back
+/// through the microphone. Utterances of fewer than three words are never judged (returns 0.0):
+/// "stop" must always get through.
+pub fn echo_overlap(heard: &str, spoken: &str) -> f32 {
+    let words = |s: &str| -> std::collections::BTreeSet<String> {
+        normalize(s)
+            .split(' ')
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (h, s) = (words(heard), words(spoken));
+    if h.len() < 3 || s.is_empty() {
+        return 0.0;
+    }
+    h.intersection(&s).count() as f32 / h.len() as f32
 }
 
 /// Whisper-style models "hear" words in silence ("you", "Thanks for watching."); drop trivial output.
@@ -188,6 +220,35 @@ pub fn is_noise(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_stop_words_and_echo_overlap() {
+        let extra = vec!["Abbrechen".to_string(), "dur dur".to_string()];
+        assert_eq!(
+            parse_command_with("Abbrechen!", &extra),
+            Some(VoiceCommand::Stop)
+        );
+        assert_eq!(
+            parse_command_with("dur, dur", &extra),
+            Some(VoiceCommand::Stop)
+        );
+        assert_eq!(parse_command_with("abbrechen", &[]), None);
+        assert_eq!(parse_command_with("", &extra), None);
+        assert_eq!(parse_command_with("stop", &extra), Some(VoiceCommand::Stop));
+        assert_eq!(
+            parse_command_with("wait", &extra),
+            Some(VoiceCommand::Pause)
+        );
+
+        let said = "I opened the calculator and typed seventeen times twenty three";
+        assert!(echo_overlap("opened the calculator and typed seventeen", said) >= 0.99);
+        assert!(echo_overlap("opened the calculator and typed it", said) >= 0.8);
+        assert!(echo_overlap("now open the browser please", said) < 0.4);
+        // Too short to judge: a command is never mistaken for an echo.
+        assert_eq!(echo_overlap("stop", "stop everything now"), 0.0);
+        assert_eq!(echo_overlap("stop it", "stop it now"), 0.0);
+        assert_eq!(echo_overlap("anything at all here", ""), 0.0);
+    }
 
     #[test]
     fn wav_roundtrip() {

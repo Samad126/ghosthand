@@ -54,6 +54,16 @@ enum Cmd {
         /// Speak the agent's answer aloud (same as voice.speak = true)
         #[arg(long)]
         speak: bool,
+        /// Keep audio on this machine: speech-to-text must be a server on 127.0.0.1 / [::1]
+        /// (voice.base_url); redirects and proxies are refused and no key is sent
+        #[arg(long)]
+        stt_local: bool,
+        /// Language of your speech, an ISO 639-1 code such as es, fr, de (default: detect)
+        #[arg(long)]
+        stt_language: Option<String>,
+        /// Let speaking interrupt spoken replies: off | auto | always (see voice.barge_in)
+        #[arg(long)]
+        barge_in: Option<String>,
     },
     /// Serve the REST / SSE / WebSocket API (and MCP over HTTP at /mcp).
     Serve {
@@ -184,7 +194,23 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             model,
             early,
             speak,
-        } => cmd_listen(&common, &model, early, speak).await,
+            stt_local,
+            stt_language,
+            barge_in,
+        } => {
+            cmd_listen(
+                &common,
+                &model,
+                ListenFlags {
+                    early,
+                    speak,
+                    stt_local,
+                    stt_language,
+                    barge_in,
+                },
+            )
+            .await
+        }
         Cmd::Serve { model, bind, token } => cmd_serve(&common, &model, bind, token).await,
         Cmd::Mcp { model } => cmd_mcp(&common, &model).await,
         Cmd::Screenshot {
@@ -312,14 +338,33 @@ async fn cmd_run(common: &CommonOpts, m: &ModelOpts, task: String) -> Result<Exi
     Ok(exit_for(result.state))
 }
 
-async fn cmd_listen(
-    common: &CommonOpts,
-    m: &ModelOpts,
+/// The voice-related flags of `ghosthand listen`.
+struct ListenFlags {
     early: bool,
     speak: bool,
-) -> Result<ExitCode> {
+    stt_local: bool,
+    stt_language: Option<String>,
+    barge_in: Option<String>,
+}
+
+async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> Result<ExitCode> {
+    let ListenFlags {
+        early,
+        speak,
+        stt_local,
+        stt_language,
+        barge_in,
+    } = flags;
     let mut cfg = load_config(common, m)?;
     cfg.voice.speak |= speak;
+    cfg.voice.local_only |= stt_local;
+    if let Some(l) = stt_language {
+        cfg.voice.language = Some(l);
+    }
+    if let Some(b) = barge_in {
+        cfg.voice.barge_in = serde_json::from_value(serde_json::Value::String(b.to_lowercase()))
+            .map_err(|_| anyhow!("--barge-in must be off, auto or always"))?;
+    }
     let platform = build_platform(common.platform)?;
     let provider = build_model(&cfg, m)?;
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
@@ -392,6 +437,8 @@ async fn cmd_listen(
                     println!("(started{})", if early { " early" } else { "" })
                 }
                 VoiceEvent::Steered => println!("(sent to the running task)"),
+                VoiceEvent::BargeIn => println!("(interrupted the spoken reply)"),
+                VoiceEvent::Echo(t) => println!("(ignored my own voice: {t})"),
                 VoiceEvent::Error(e) => eprintln!("voice error: {e}"),
             }
         }

@@ -26,6 +26,21 @@ impl Report {
     }
 }
 
+/// `host:port` of a (already validated) loopback URL.
+fn socket_addr(url: &str) -> Option<std::net::SocketAddr> {
+    let rest = url.split("://").nth(1)?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if let Ok(a) = authority.parse::<std::net::SocketAddr>() {
+        return Some(a);
+    }
+    let default = if url.starts_with("https") { 443 } else { 80 };
+    authority
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| std::net::SocketAddr::new(ip, default))
+}
+
 fn env_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty())
 }
@@ -268,6 +283,47 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 "spoken replies",
                 "voice.speak is on but no speech command (spd-say, espeak-ng) or audio player (aplay, paplay) was found",
             ),
+        }
+    }
+
+    if cfg.voice.local_only {
+        match (cfg.voice.stt, cfg.voice.base_url.as_deref()) {
+            (SttKind::Openai, Some(url)) => {
+                match ghosthand_voice::require_loopback(url, "the speech-to-text server") {
+                    Err(e) => r.add(Level::Fail, "local-only speech", e.to_string()),
+                    Ok(()) => {
+                        // A plain TCP connect: is anything listening there?
+                        let addr = socket_addr(url);
+                        let up = addr.is_some_and(|a| {
+                            std::net::TcpStream::connect_timeout(
+                                &a,
+                                std::time::Duration::from_millis(500),
+                            )
+                            .is_ok()
+                        });
+                        r.add(
+                        if up { Level::Ok } else { Level::Warn },
+                        "local-only speech",
+                        if up {
+                            format!("{url} answers; audio never leaves this machine (no redirects, no proxy, no key sent)")
+                        } else {
+                            format!("nothing is listening at {url}: start a local whisper server (see the README)")
+                        },
+                    )
+                    }
+                }
+            }
+            (SttKind::Openai, None) => r.add(
+                Level::Fail,
+                "local-only speech",
+                "voice.local_only needs voice.base_url, e.g. http://127.0.0.1:8178/v1",
+            ),
+            (SttKind::Gemini, _) => r.add(
+                Level::Fail,
+                "local-only speech",
+                "voice.local_only cannot use stt = \"gemini\" (remote)",
+            ),
+            (SttKind::Mock, _) => {}
         }
     }
 
