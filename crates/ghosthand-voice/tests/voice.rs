@@ -244,6 +244,51 @@ async fn start_while_speaking_begins_before_the_sentence_ends() {
     assert!(later.contains("add two plus two"), "{later}");
 }
 
+/// An engine that is always busy when a partial arrives (the built-in engine does this while it
+/// is decoding something else): every partial is skipped, the final still arrives.
+struct SkipsPartials(MockStt);
+
+#[async_trait::async_trait]
+impl Stt for SkipsPartials {
+    fn name(&self) -> &str {
+        "skips-partials"
+    }
+    async fn transcribe(&self, pcm: &Pcm) -> ghosthand_core::Result<String> {
+        self.0.transcribe(pcm).await
+    }
+    async fn transcribe_partial(&self, _pcm: &Pcm) -> ghosthand_core::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn skipped_partials_do_not_stall_or_lose_the_final_transcript() {
+    let (agent, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let stt = Arc::new(SkipsPartials(MockStt::always("open the calculator app")));
+    let cfg = VoiceConfig {
+        partial_interval_ms: 300,
+        ..Default::default()
+    };
+    let mut audio = silence(300);
+    audio.extend(tone(2600));
+    audio.extend(silence(1200));
+    let c = VoiceController::new(agent, stt, cfg).start_while_speaking(true);
+    let (s, ev) = run(c, audio).await;
+    assert!(
+        !ev.iter().any(|e| matches!(e, VoiceEvent::Partial(_))),
+        "{ev:?}"
+    );
+    assert!(ev.contains(&VoiceEvent::Transcript("open the calculator app".into())));
+    let s = s.expect("the final transcript starts the task");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(10), s.wait())
+            .await
+            .unwrap()
+            .state,
+        SessionState::Finished
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn hallucinated_noise_and_bare_commands_do_not_start_tasks() {
     let (agent, provider) = agent(vec![]);
@@ -332,6 +377,7 @@ async fn stt_http_backends() {
 fn stt_factory() {
     let none = VoiceConfig {
         api_key_env: Some("GH_TEST_NO_SUCH_VAR".into()),
+        model_dir: Some("/nonexistent/ghosthand-models".into()),
         ..Default::default()
     };
     assert!(build_stt(&none).is_err());
@@ -448,6 +494,7 @@ fn local_only_configuration_errors_are_clear() {
     let cfg = |f: &dyn Fn(&mut VoiceConfig)| {
         let mut c = VoiceConfig {
             local_only: true,
+            model_dir: Some("/nonexistent/ghosthand-models".into()),
             ..Default::default()
         };
         f(&mut c);
@@ -953,6 +1000,8 @@ fn no_cloud_key() -> VoiceConfig {
         // Make sure a key in the developer's own environment cannot leak into the test.
         api_key: None,
         api_key_env: Some("GHOSTHAND_TEST_NO_SUCH_KEY".into()),
+        // A model the developer installed must not change what these tests expect.
+        model_dir: Some("/nonexistent/ghosthand-models".into()),
         ..Default::default()
     }
 }

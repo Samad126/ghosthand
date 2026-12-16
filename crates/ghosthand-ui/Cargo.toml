@@ -13,6 +13,8 @@ path = "src/main.rs"
 default = ["atspi"]
 # Numbered list of the focused app's controls via AT-SPI (see the README).
 atspi = ["ghosthand-platform/atspi"]
+# The built-in speech engine (sherpa-onnx). Off by default; see ghosthand-voice.
+local-stt = ["ghosthand-voice/local-stt"]
 
 [dependencies]
 ghosthand-core.workspace = true

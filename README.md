@@ -62,7 +62,48 @@ Add `--speak` (or `voice.speak = true`) and the agent reads its final answer alo
 
 ### No speech-to-text key? A local server is used automatically
 
-Speech-to-text is separate from your model: Anthropic, for example, has none, so the default transcriber (OpenAI's) needs its own `OPENAI_API_KEY`. If **no key and no `voice.base_url` is configured**, Ghosthand looks for a Whisper-compatible server already running on your own machine (`127.0.0.1` ports 8178, 8080, 8000 and 9000, which cover `whisper.cpp`'s `whisper-server`, faster-whisper and Speaches style servers) and uses it, so audio never leaves the computer. A server counts only if it really answers `POST /v1/audio/transcriptions` with JSON containing `text`; a web server that merely uses the port is ignored. `ghosthand doctor` and the desktop app say when this happens. If neither a key nor a local server is found, voice is unavailable and the error says what to do; typed tasks keep working. Anything you configure (a key, `voice.base_url`, `stt = "gemini"`) always wins, and `voice.local_fallback = false` turns this off. Ghosthand does not bundle or start a Whisper engine: you run the server yourself.
+Speech-to-text is separate from your model: Anthropic, for example, has none, so the default transcriber (OpenAI's) needs its own `OPENAI_API_KEY`. If **no key and no `voice.base_url` is configured**, Ghosthand looks for a Whisper-compatible server already running on your own machine (`127.0.0.1` ports 8178, 8080, 8000 and 9000, which cover `whisper.cpp`'s `whisper-server`, faster-whisper and Speaches style servers) and uses it, so audio never leaves the computer. A server counts only if it really answers `POST /v1/audio/transcriptions` with JSON containing `text`; a web server that merely uses the port is ignored. `ghosthand doctor` and the desktop app say when this happens. If neither a key nor a local server is found, voice is unavailable and the error says what to do; typed tasks keep working. Anything you configure (a key, `voice.base_url`, `stt = "gemini"`) always wins, and `voice.local_fallback = false` turns this off. Ghosthand does not start a Whisper server for you; to avoid running one, use the built-in engine below.
+
+### A speech model built in: no key, no server (`--features local-stt`)
+
+Ghosthand can run the speech-to-text model **inside its own process**, so voice works with no key and no separate server, and audio never leaves the machine. It is optional and **off by default**, because it makes the build heavier (see the costs below):
+
+```bash
+cargo build --release --features local-stt    # the engine: sherpa-onnx (ONNX Runtime, statically linked)
+ghosthand speech-model install                # you choose; nothing is downloaded without that
+```
+
+`ghosthand speech-model install` with no arguments shows a numbered list (size, languages, licence) and asks which to install, then shows the total download and asks again. In a script, name the models and pass `--yes`: `ghosthand speech-model install moonshine-tiny-en whisper-small --yes`. `list`, `remove <id>`, `path` and `list --verify` (re-hashes every file) need no network.
+
+| id | size | languages | licence | for |
+|---|---|---|---|---|
+| `moonshine-tiny-en` | 124 MB | English | MIT | fast, short commands |
+| `moonshine-base-en` | 287 MB | English | MIT | more accurate English |
+| `whisper-small` | 375 MB | many, including Azerbaijani | MIT | light multilingual |
+| `whisper-turbo` | 1.04 GB | many, including Azerbaijani | MIT | best multilingual quality |
+
+Where the files come from and how they are checked: each model is pinned to one **Hugging Face commit** and every file to a **SHA-256** (both in the source, [`models.rs`](crates/ghosthand-voice/src/models.rs)); a download that does not match is discarded and never put in place. Downloads resume (`.part` file, `Range` request), are renamed into place only after the hash matches, and a model counts as installed only once all of its files have. They are stored in `$XDG_DATA_HOME/ghosthand/models` (`voice.model_dir` to change it) and never bundled or fetched silently. The hashes were taken from Hugging Face's own metadata and then confirmed by installing two of the models for real.
+
+Choosing the model (`voice.language`, `--stt-language`):
+
+* **English, or nothing said:** the first installed English model (Moonshine) is used.
+* **`voice.language = "az"`:** an installed multilingual Whisper model is used (`whisper-turbo` before `whisper-small`), and the language is passed to it. If only English models are installed, the error tells you what to install.
+* **`voice.local_model = "whisper-small"`** pins one model (it must be installed and must support the language).
+* An unset language with Whisper installed **does not auto-detect** unless Whisper is the only thing installed; say `voice.language`.
+
+```toml
+[voice]
+stt = "local"            # or leave it unset: with no key and no server, an installed model is used
+language = "az"          # or "en"
+# local_model = "whisper-small"
+# local_only = true      # the built-in engine satisfies it; nothing else is contacted
+```
+
+Order of precedence is unchanged: anything you configured (a key, `voice.base_url`, `stt = "gemini"`) wins. With nothing configured: an installed model (if this build has the engine), then a Whisper server on this machine (see above), then the error. `voice.local_fallback = false` turns off both. `ghosthand doctor` loads the model and decodes a moment of silence as a self-test; `ghosthand bench --stt [clip.wav]` times it. Without the feature, everything else works as before and `stt = "local"` says exactly how to enable it.
+
+**Measured on one machine** (i7-12650H, 16 threads, release build, the engine using 4 of them; one clip of 6.6 s of read English from the model's own test set, so this is one data point, not a benchmark): Moonshine tiny loaded in 0.5 to 0.7 s, used about 210 MB of memory, and transcribed the clip correctly in about 105 ms (21 ms for its first 1.7 s, so a partial costs a fraction of the final). Whisper small loaded in 1.4 to 2.9 s, used about 840 MB, and took about 1.7 s for the same clip (also correct). **Not measured: Azerbaijani (no recording to test with, and Whisper small is known to be weaker on languages with little training data; try `whisper-turbo` if small is not good enough), noisy rooms, accents, other CPUs, `whisper-turbo`, `moonshine-base-en`, and short commands such as "stop" on real recordings.**
+
+Costs of the feature: a clean release build takes about 30 s on that machine (the first build also downloads a 173 MB prebuilt ONNX Runtime from GitHub, **which the `sherpa-onnx` crate does not check against a hash**; point `SHERPA_ONNX_LIB_DIR` at a copy you trust to avoid it), and the binary grows from 23 MB to 63 MB. It needs a C compiler to build (for a build dependency) but no cmake, C++ toolchain or libclang, and links only libstdc++ dynamically.
 
 ### Talking over it, and keeping audio local
 
@@ -345,6 +386,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 
 ## Honest limitations
 
+* **The built-in speech engine is opt-in and lightly tested on real audio.** It needs `--features local-stt` and a downloaded model (see above), adds about 40 MB to the binary, and was measured on one English clip on one machine. Azerbaijani goes through Whisper, which was **not tested on real Azerbaijani speech**. It decodes one thing at a time: while it transcribes a final request, partial transcripts are skipped rather than queued, and speech longer than 30 s is cut at 30 s. Only English (Moonshine) and Whisper-family models are offered; there is no streaming recogniser, so partials re-transcribe the utterance so far.
 * **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
 * **The screen sampler is not video either.** It is one frame a second at most, only while you speak, and it makes little difference to speed (see above).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
@@ -361,6 +403,9 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace      # X11 tests use a nested Xephyr server if installed (never your real desktop)
+# The built-in speech engine is a separate, opt-in build; its tests use fakes, except one that
+# uses a model you installed (GHOSTHAND_TEST_MODEL_DIR) and skips itself without one:
+cargo test -p ghosthand-voice -p ghosthand-cli --features ghosthand-voice/local-stt
 ```
 
 ## License

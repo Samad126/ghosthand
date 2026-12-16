@@ -705,11 +705,13 @@ impl App {
                             SttKind::Openai => "OpenAI-compatible",
                             SttKind::Gemini => "Gemini",
                             SttKind::Mock => "Mock",
+                            SttKind::Local => "Built-in (local model)",
                         })
                         .width(260.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Openai, "OpenAI-compatible");
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Gemini, "Gemini");
+                            ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Local, "Built-in (local model)");
                         });
                 });
                 field(ui, "Start on first words", Some("Before you finish"), |ui| {

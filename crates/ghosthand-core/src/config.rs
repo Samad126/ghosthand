@@ -364,6 +364,9 @@ pub enum SttKind {
     Openai,
     Gemini,
     Mock,
+    /// A speech model run inside Ghosthand itself (needs the `local-stt` build feature and a
+    /// model installed with `ghosthand speech-model install`). Audio never leaves the machine.
+    Local,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,10 +405,16 @@ pub struct VoiceConfig {
     /// a literal loopback address (127.0.0.1 or ::1); redirects and proxies are refused and no key
     /// is sent.
     pub local_only: bool,
-    /// With no speech-to-text key, look for a Whisper-compatible server already running on this
-    /// machine (127.0.0.1) and use it. Audio then never leaves the computer. On by default; it
-    /// only ever applies when no key and no `base_url` is configured.
+    /// With no speech-to-text key, use something already on this machine: an installed local
+    /// speech model (when built with `local-stt`), else a Whisper-compatible server on 127.0.0.1.
+    /// Audio then never leaves the computer. On by default; it only ever applies when no key and
+    /// no `base_url` is configured.
     pub local_fallback: bool,
+    /// With `stt = "local"`: which installed model to use (`ghosthand speech-model list`), for
+    /// example `moonshine-tiny-en` or `whisper-small`. Unset: chosen from `language`.
+    pub local_model: Option<String>,
+    /// Where speech models are stored (default `$XDG_DATA_HOME/ghosthand/models`).
+    pub model_dir: Option<std::path::PathBuf>,
     /// Let the user interrupt spoken replies by talking (see [`BargeIn`]).
     pub barge_in: BargeIn,
     /// With `barge_in = "auto"`: how much louder than the normal threshold speech must be while
@@ -448,6 +457,8 @@ impl Default for VoiceConfig {
             tts_max_chars: 400,
             local_only: false,
             local_fallback: true,
+            local_model: None,
+            model_dir: None,
             barge_in: BargeIn::Off,
             barge_in_factor: 2.5,
             echo_overlap: 0.6,
@@ -468,13 +479,14 @@ impl VoiceConfig {
             SttKind::Openai => "whisper-1".into(),
             SttKind::Gemini => "gemini-2.5-flash".into(),
             SttKind::Mock => "mock".into(),
+            SttKind::Local => self.local_model.clone().unwrap_or_else(|| "auto".into()),
         })
     }
     pub fn base_url(&self) -> String {
         self.base_url.clone().unwrap_or_else(|| match self.stt {
             SttKind::Openai => "https://api.openai.com/v1".into(),
             SttKind::Gemini => "https://generativelanguage.googleapis.com".into(),
-            SttKind::Mock => String::new(),
+            SttKind::Mock | SttKind::Local => String::new(),
         })
     }
     pub fn tts_model(&self) -> String {
@@ -510,7 +522,7 @@ impl VoiceConfig {
             match self.stt {
                 SttKind::Openai => "OPENAI_API_KEY",
                 SttKind::Gemini => "GEMINI_API_KEY",
-                SttKind::Mock => "",
+                SttKind::Mock | SttKind::Local => "",
             }
             .to_string()
         });
@@ -674,6 +686,42 @@ mod tests {
         let t = c.to_toml().unwrap();
         assert!(!t.contains("sk-secret"));
         assert!(Config::from_toml(&t).is_ok());
+    }
+
+    #[test]
+    fn local_speech_settings_parse_and_roundtrip() {
+        let c = Config::from_toml(
+            "[voice]\nstt = \"local\"\nlocal_model = \"whisper-small\"\nmodel_dir = \"/srv/models\"\nlanguage = \"az\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.voice.stt, SttKind::Local);
+        assert_eq!(c.voice.model(), "whisper-small");
+        assert_eq!(
+            c.voice.model_dir.as_deref(),
+            Some(std::path::Path::new("/srv/models"))
+        );
+        assert_eq!(
+            c.voice.resolve_api_key(),
+            None,
+            "the local engine never has a key"
+        );
+        let back = Config::from_toml(&c.to_toml().unwrap()).unwrap();
+        assert_eq!(back.voice.stt, SttKind::Local);
+        assert_eq!(back.voice.local_model.as_deref(), Some("whisper-small"));
+        // Defaults keep today's behaviour: OpenAI-compatible, nothing pinned.
+        let d = VoiceConfig::default();
+        assert_eq!(
+            (d.stt, d.local_model.clone(), d.model_dir.clone()),
+            (SttKind::Openai, None, None)
+        );
+        assert_eq!(
+            VoiceConfig {
+                stt: SttKind::Local,
+                ..d
+            }
+            .model(),
+            "auto"
+        );
     }
 
     #[test]

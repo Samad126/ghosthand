@@ -125,6 +125,9 @@ enum Cmd {
         /// Also time one real model request (sends one screenshot to the configured provider)
         #[arg(long)]
         roundtrip: bool,
+        /// Instead, time speech-to-text on this machine (optionally on a .wav recording)
+        #[arg(long, num_args = 0..=1, value_name = "WAV")]
+        stt: Option<Option<std::path::PathBuf>>,
     },
     /// Stop sessions on a running instance (`ghosthand up` is found automatically; for a plain
     /// `ghosthand serve` pass --url and --token).
@@ -182,6 +185,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Speech models for the built-in speech-to-text engine: list, install, remove.
+    SpeechModel {
+        #[command(subcommand)]
+        cmd: SpeechModelCmd,
+    },
     /// Print shell completions.
     Completions { shell: clap_complete::Shell },
 }
@@ -197,6 +205,28 @@ enum AutostartCmd {
     Disable,
     /// Say whether the login entry exists.
     Status,
+}
+
+#[derive(Subcommand)]
+enum SpeechModelCmd {
+    /// Show the models you can install, their size, languages and whether they are installed.
+    List {
+        /// Re-hash installed files against their pinned SHA-256
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Download models (shows size and licence first; with no ids, asks you to choose).
+    Install {
+        /// Model ids, e.g. moonshine-tiny-en whisper-small
+        ids: Vec<String>,
+        /// Do not ask for confirmation (only with explicit ids)
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Delete installed models.
+    Remove { ids: Vec<String> },
+    /// Print the directory models are stored in.
+    Path,
 }
 
 #[derive(Subcommand)]
@@ -282,12 +312,17 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             model,
             iterations,
             roundtrip,
-        } => bench::bench(&common, &model, iterations, roundtrip).await,
+            stt,
+        } => match stt {
+            Some(wav) => bench::speech(&common, wav, iterations).await,
+            None => bench::bench(&common, &model, iterations, roundtrip).await,
+        },
         Cmd::Doctor => Ok(if doctor::run(common.config.as_deref()) {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
         }),
+        Cmd::SpeechModel { cmd } => cmd_speech_model(&common, cmd).await,
         Cmd::Stop { id, url, token } => cmd_stop(id, url, token).await,
         Cmd::Up {
             model,
@@ -466,14 +501,46 @@ fn spawn_voice_printer(
     })
 }
 
+async fn cmd_speech_model(common: &CommonOpts, cmd: SpeechModelCmd) -> Result<ExitCode> {
+    use ghosthand_cli::speech_model as sm;
+    let cfg = Config::load_or_default(common.config.as_deref()).map_err(|e| anyhow!("{e}"))?;
+    let root = ghosthand_voice::models::model_root(cfg.voice.model_dir.as_deref());
+    let manifest = ghosthand_voice::models::builtin();
+    let mut out = std::io::stdout();
+    match cmd {
+        SpeechModelCmd::List { verify } => sm::list(&manifest, &root, verify, &mut out).await?,
+        SpeechModelCmd::Install { ids, yes } => {
+            let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let stdin = std::io::stdin();
+            sm::install(
+                &manifest,
+                &root,
+                &ids,
+                yes,
+                interactive,
+                &mut stdin.lock(),
+                &mut out,
+            )
+            .await?
+        }
+        SpeechModelCmd::Remove { ids } => sm::remove(&manifest, &root, &ids, &mut out)?,
+        SpeechModelCmd::Path => println!("{}", root.display()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> Result<ExitCode> {
     let (early, mut cfg) = (flags.early, load_config(common, m)?);
     apply_listen_flags(&mut cfg, &flags)?;
     let platform = build_platform(common.platform)?;
     let provider = build_model(&cfg, m)?;
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
-    if stt.name() == "local-stt" {
-        println!("speech-to-text: using a Whisper server on this machine (audio stays here)");
+    match stt.name() {
+        "local-stt" => {
+            println!("speech-to-text: using a Whisper server on this machine (audio stays here)")
+        }
+        "local-engine" => println!("speech-to-text: using the built-in engine (audio stays here)"),
+        _ => {}
     }
     let screen = build_overlay(&cfg, common.platform);
     let current: Arc<Mutex<Option<Session>>> = Arc::new(Mutex::new(None));

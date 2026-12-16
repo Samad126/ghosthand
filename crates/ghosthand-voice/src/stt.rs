@@ -1,5 +1,7 @@
 //! Speech-to-text backends.
 
+use crate::local::{Loader, LocalStt};
+use crate::models;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ghosthand_core::audio::{Pcm, Stt};
@@ -328,27 +330,71 @@ pub fn build_stt(cfg: &VoiceConfig) -> Result<Arc<dyn Stt>> {
 /// [`build_stt`] with the ports to search for a local server (so tests do not depend on what is
 /// running on the machine).
 pub fn build_stt_with(cfg: &VoiceConfig, local_ports: &[u16]) -> Result<Arc<dyn Stt>> {
+    build_stt_using(cfg, local_ports, crate::local::default_loader())
+}
+
+/// The built-in engine for the installed model that fits `voice.language` / `voice.local_model`.
+/// `loader` is `None` in a build without the `local-stt` feature.
+fn local_engine(cfg: &VoiceConfig, loader: Option<Loader>) -> Result<LocalStt> {
+    let root = models::model_root(cfg.model_dir.as_deref());
+    let manifest = models::builtin();
+    let have = models::installed(&manifest, &root);
+    let lang = models::normalize_language(cfg.language.as_deref());
+    let Some(loader) = loader else {
+        // Say what is wrong in the order it can be fixed.
+        return Err(Error::Config(if have.is_empty() {
+            "this build has no built-in speech engine and no speech model is installed. Rebuild with `--features local-stt`, then run: ghosthand speech-model install".into()
+        } else {
+            "this build has no built-in speech engine (rebuild with `cargo build --release --features local-stt`); the installed models are not used".into()
+        }));
+    };
+    let spec = models::choose(&have, cfg.local_model.as_deref(), lang.as_deref())?;
+    let dir = spec.dir(&root);
+    Ok(LocalStt::new(spec, dir, lang, loader))
+}
+
+/// [`build_stt_with`] with the engine loader given (so tests can use a fake engine).
+pub fn build_stt_using(
+    cfg: &VoiceConfig,
+    local_ports: &[u16],
+    loader: Option<Loader>,
+) -> Result<Arc<dyn Stt>> {
+    if cfg.stt == SttKind::Local {
+        return Ok(Arc::new(local_engine(cfg, loader)?));
+    }
     if cfg.local_only {
         return match cfg.stt {
-            SttKind::Openai => {
-                let base = cfg.base_url.clone().ok_or_else(|| {
-                    Error::Config("voice.local_only needs voice.base_url, e.g. http://127.0.0.1:8178/v1 (a local whisper server)".into())
-                })?;
-                Ok(Arc::new(OpenAiStt::local(base, cfg.model(), cfg.language.clone())?))
-            }
+            SttKind::Openai => match cfg.base_url.clone() {
+                Some(base) => Ok(Arc::new(OpenAiStt::local(base, cfg.model(), cfg.language.clone())?)),
+                // No server configured: an installed model keeps the audio here just as well.
+                None => match local_engine(cfg, loader) {
+                    Ok(e) => Ok(Arc::new(e)),
+                    Err(e) => Err(Error::Config(format!(
+                        "voice.local_only needs voice.base_url (e.g. http://127.0.0.1:8178/v1, a local whisper server) or the built-in engine (voice.stt = \"local\"): {e}"
+                    ))),
+                },
+            },
             SttKind::Gemini => Err(Error::Config(
-                "voice.local_only cannot use voice.stt = \"gemini\" (a remote service); use a local whisper server with voice.stt = \"openai\"".into(),
+                "voice.local_only cannot use voice.stt = \"gemini\" (a remote service); use voice.stt = \"local\" or a local whisper server with voice.stt = \"openai\"".into(),
             )),
             SttKind::Mock => Ok(Arc::new(MockStt::always(""))),
+            SttKind::Local => unreachable!("handled above"),
         };
     }
     let key = cfg.resolve_api_key();
     match cfg.stt {
         SttKind::Openai => {
             if key.is_none() && cfg.base_url.is_none() {
-                // Nothing configured for the cloud: use a Whisper server on this machine if one
-                // is running. Audio then stays here.
+                // Nothing configured for the cloud: use something on this machine if there is
+                // one. Audio then stays here. First an installed model, then a running server.
                 if cfg.local_fallback {
+                    if let Ok(e) = local_engine(cfg, loader) {
+                        tracing::info!(
+                            "no speech-to-text key: using the built-in engine ({})",
+                            e.model().id
+                        );
+                        return Ok(Arc::new(e));
+                    }
                     if let Some(url) = detect_local_stt(local_ports) {
                         tracing::info!("no speech-to-text key: using the local server at {url}");
                         return Ok(Arc::new(OpenAiStt::local(
@@ -358,7 +404,7 @@ pub fn build_stt_with(cfg: &VoiceConfig, local_ports: &[u16]) -> Result<Arc<dyn 
                         )?));
                     }
                 }
-                return Err(Error::Config("no speech-to-text available. Type your task instead, or: set $OPENAI_API_KEY (or voice.api_key), set voice.stt = \"gemini\" with $GEMINI_API_KEY, or start a local Whisper server (for example whisper.cpp's whisper-server on 127.0.0.1:8178), which is then found automatically. Note this is separate from your model's key: Anthropic has no speech-to-text.".into()));
+                return Err(Error::Config("no speech-to-text available. Type your task instead, or: set $OPENAI_API_KEY (or voice.api_key), set voice.stt = \"gemini\" with $GEMINI_API_KEY, install a built-in model (`ghosthand speech-model install`, needs a build with `--features local-stt`), or start a local Whisper server (for example whisper.cpp's whisper-server on 127.0.0.1:8178), which is then found automatically. Note this is separate from your model's key: Anthropic has no speech-to-text.".into()));
             }
             Ok(Arc::new(OpenAiStt::new(
                 cfg.base_url(),
@@ -381,5 +427,6 @@ pub fn build_stt_with(cfg: &VoiceConfig, local_ports: &[u16]) -> Result<Arc<dyn 
             )))
         }
         SttKind::Mock => Ok(Arc::new(MockStt::always(""))),
+        SttKind::Local => unreachable!("handled above"),
     }
 }

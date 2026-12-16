@@ -51,6 +51,8 @@ enum Job {
     Partial(u64, String),
     Final(String),
     Failed(String),
+    /// The engine skipped a partial (it was busy).
+    Skipped,
 }
 
 impl VoiceController {
@@ -199,6 +201,7 @@ impl VoiceController {
                     pending_jobs -= 1;
                     match job {
                         Job::Failed(e) => emit(VoiceEvent::Error(e)),
+                        Job::Skipped => {}
                         Job::Partial(no, text) => {
                             // Stale partials (older utterance, or after speech ended) are dropped.
                             if no != utterance_no || no <= finished_no || is_noise(&text) {
@@ -301,8 +304,9 @@ impl VoiceController {
     fn spawn_partial(&self, no: u64, pcm: Pcm, tx: mpsc::UnboundedSender<Job>) {
         let stt = self.stt.clone();
         tokio::spawn(async move {
-            let job = match stt.transcribe(&pcm).await {
-                Ok(t) => Job::Partial(no, t),
+            let job = match stt.transcribe_partial(&pcm).await {
+                Ok(Some(t)) => Job::Partial(no, t),
+                Ok(None) => Job::Skipped,
                 Err(e) => Job::Failed(e.to_string()),
             };
             let _ = tx.send(job);

@@ -185,3 +185,96 @@ async fn model_roundtrip(
     println!("  complete                 {:>8.0} ms", ms(start.elapsed()));
     Ok(ExitCode::SUCCESS)
 }
+
+fn rss_mb() -> Option<f64> {
+    let t = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: f64 = t
+        .lines()
+        .find(|l| l.starts_with("VmRSS:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kb / 1024.0)
+}
+
+/// `ghosthand bench --stt [WAV]`: how long does the configured speech-to-text take on this
+/// machine? Uses whatever `build_stt` would pick (the built-in engine, a local server or the
+/// cloud). Without a recording it times 3 s of tone, which says something about speed but nothing
+/// about accuracy. Nothing leaves the machine unless the configured transcriber is a remote one.
+pub async fn speech(
+    common: &CommonOpts,
+    wav: Option<PathBuf>,
+    iterations: usize,
+) -> Result<ExitCode> {
+    use ghosthand_core::audio::Pcm;
+    let cfg = Config::load_or_default(common.config.as_deref()).map_err(|e| anyhow!("{e}"))?;
+    let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
+    let (pcm, what) = match &wav {
+        Some(p) => {
+            let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            let pcm = Pcm::from_wav(&bytes).map_err(|e| anyhow!("{e}"))?;
+            (pcm.resample(16_000), p.display().to_string())
+        }
+        None => (
+            Pcm::new(
+                16_000,
+                (0..48_000)
+                    .map(|i| (4000.0 * (i as f64 * 0.12).sin()) as i16)
+                    .collect(),
+            ),
+            "3 s of tone (pass a .wav to time real speech)".to_string(),
+        ),
+    };
+    let secs = pcm.samples.len() as f64 / 16_000.0;
+    let n = iterations.clamp(1, 200);
+    println!(
+        "speech-to-text: {} ({})\naudio: {what}, {secs:.1} s\n",
+        stt.name(),
+        cfg.voice.model()
+    );
+    if matches!(stt.name(), "openai-stt" | "gemini-stt") {
+        println!("(this transcriber is a remote service: the audio is sent to it)\n");
+    }
+    let t = Instant::now();
+    let first = stt.transcribe(&pcm).await.map_err(|e| anyhow!("{e}"))?;
+    println!(
+        "first request (includes loading the model)  {:>8.0} ms",
+        ms(t.elapsed())
+    );
+    if let Some(r) = rss_mb() {
+        println!("process memory after loading                {r:>8.0} MB");
+    }
+    println!("heard: {first:?}\n");
+    println!(
+        "{:<28}{:>4} {:>9} {:>9} {:>9}",
+        "step (ms)", "n", "median", "p95", "max"
+    );
+    let mut rows = vec![];
+    for pct in [25usize, 50, 75, 100] {
+        let part = Pcm::new(
+            16_000,
+            pcm.samples[..pcm.samples.len() * pct / 100].to_vec(),
+        );
+        let mut times = Series(vec![]);
+        for _ in 0..n {
+            let t = Instant::now();
+            stt.transcribe(&part).await.map_err(|e| anyhow!("{e}"))?;
+            times.0.push(ms(t.elapsed()));
+        }
+        let mut sorted = times.0.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        rows.push((pct, sorted[sorted.len() / 2]));
+        times.line(&format!(
+            "transcribe first {pct}% ({:.1} s)",
+            secs * pct as f64 / 100.0
+        ));
+    }
+    let (_, full) = rows[rows.len() - 1];
+    println!(
+        "\nmedian for the whole clip is {:.2}x real time (below 1.0 is faster than speaking).",
+        full / 1000.0 / secs
+    );
+    println!("Partials re-transcribe the growing utterance, so a partial costs about the row for its length.");
+    Ok(ExitCode::SUCCESS)
+}
