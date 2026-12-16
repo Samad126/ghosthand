@@ -70,7 +70,7 @@ jobs:
         shell: pwsh
         run: |
           Start-Process msiexec -Wait -ArgumentList "/i","dist\ghosthand-$env:VERSION-windows-x64.msi","/qn"
-          & "C:\Program Files\Ghosthand CLI\ghosthand.exe" --help | Select-Object -First 3
+          & "C:\Program Files\Ghosthand CLI\ghosthand.exe" --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "ghosthand.exe --help failed" }
           Start-Process msiexec -Wait -ArgumentList "/i","dist\ghosthand-desktop-$env:VERSION-windows-x64.msi","/qn"
           if (-not (Test-Path "C:\Program Files\Ghosthand Desktop\ghosthand-ui.exe")) { throw "desktop app missing" }
@@ -141,7 +141,7 @@ jobs:
       - name: Smoke test the CLI package
         run: |
           sudo installer -pkg "dist/ghosthand-$VERSION-macos-universal.pkg" -target /
-          /usr/local/bin/ghosthand --help | head -3
+          /usr/local/bin/ghosthand --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -168,7 +168,7 @@ jobs:
       - name: Smoke test
         run: |
           sudo dpkg -i "dist/ghosthand-$VERSION-linux-amd64.deb" || sudo apt-get install -f -y
-          ghosthand --help | head -3
+          ghosthand --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: linux
