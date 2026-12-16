@@ -465,10 +465,19 @@ impl Default for VoiceConfig {
             narrate: false,
             ignore_unaddressed: false,
             wake_words: vec!["ghosthand".into()],
-            cancel_words: ["halt", "stopp", "abbrechen", "iptal", "dur", "durdur"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            cancel_words: [
+                "halt",
+                "stopp",
+                "abbrechen",
+                "iptal",
+                "dur",
+                "durdur",
+                "dayan",
+                "dayandır",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         }
     }
 }
@@ -686,6 +695,21 @@ mod tests {
         let t = c.to_toml().unwrap();
         assert!(!t.contains("sk-secret"));
         assert!(Config::from_toml(&t).is_ok());
+    }
+
+    #[test]
+    fn azerbaijani_stop_words_stop_a_task_but_only_as_a_whole_utterance() {
+        use crate::audio::{parse_command_with, VoiceCommand};
+        let w = VoiceConfig::default().cancel_words;
+        for said in ["Dayan", "dayan!", "Dayandır.", "dur"] {
+            assert_eq!(
+                parse_command_with(said, &w),
+                Some(VoiceCommand::Stop),
+                "{said}"
+            );
+        }
+        // Inside a longer request it is just words.
+        assert_eq!(parse_command_with("dayan və brauzeri aç", &w), None);
     }
 
     #[test]
