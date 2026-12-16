@@ -156,6 +156,21 @@ pub fn action_tools() -> Vec<ToolSpec> {
             &["x", "y"],
         ),
         spec(
+            "workspace",
+            "Switch workspace (virtual desktop): \"next\" or \"previous\" (both wrap around), or a number starting at 1. Use this instead of guessing a keyboard shortcut.",
+            json!({"to": {"type": "string", "description": "next, previous, or a number such as 2"}}),
+            &["to"],
+        ),
+        spec(
+            "window",
+            "Manage windows without clicking. op: focus (bring the window whose title or application name contains `title` to the front), minimize, maximize, restore, fullscreen, exit_fullscreen (these act on the active window), show_desktop, or close (closes the active window; the user is asked first).",
+            json!({
+                "op": {"type": "string", "enum": ["focus", "minimize", "maximize", "restore", "fullscreen", "exit_fullscreen", "show_desktop", "close"]},
+                "title": {"type": "string", "description": "With focus: part of the window's title or application name"},
+            }),
+            &["op"],
+        ),
+        spec(
             "done",
             "Call when the user's task is complete (or impossible), with a short summary.",
             json!({"summary": {"type": "string"}}),
@@ -188,7 +203,7 @@ pub fn parse_tool_call(name: &str, input: &Value) -> Result<Action> {
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Ghosthand, an agent that operates the user's computer by looking at screenshots \
 and calling tools. Work fast: prefer keyboard shortcuts and chain several tool calls per turn when the \
 outcome is predictable. After actions that change the screen you will receive a fresh screenshot. \
-Coordinates are pixels in the screenshot you were shown. If there are several monitors, you see one at a time: use list_monitors / focus_monitor to look at another. Never enter passwords or secrets you were not \
+Coordinates are pixels in the screenshot you were shown. To change workspace or manage a window (focus, minimize, maximize, fullscreen, close), use the workspace and window tools, not keyboard shortcuts. If there are several monitors, you see one at a time: use list_monitors / focus_monitor to look at another. Never enter passwords or secrets you were not \
 given. If the user interrupts or redirects you, follow the newest instruction. Call `done` with a short \
 summary when finished or if the task cannot be completed.";
 
@@ -220,6 +235,8 @@ mod tests {
             ("point", json!({"x":5,"y":6,"label":"here"})),
             ("press_control", json!({"n":3})),
             ("set_text", json!({"n":2,"text":"hi"})),
+            ("workspace", json!({"to":"next"})),
+            ("window", json!({"op":"minimize"})),
             ("done", json!({"summary":"ok"})),
         ];
         let names: Vec<_> = action_tools().into_iter().map(|t| t.name).collect();
@@ -228,7 +245,7 @@ mod tests {
             let a = parse_tool_call(n, &args).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert_eq!(a.name(), n);
         }
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 22);
     }
 
     #[test]

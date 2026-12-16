@@ -6,7 +6,7 @@
 //! page and send it") is left to the model. The actions it returns go through the normal
 //! [`crate::executor::Executor`], so the safety policy, rate cap and pacing apply unchanged.
 
-use crate::action::{Action, MouseButton};
+use crate::action::{Action, MouseButton, WindowOp};
 use crate::geometry::Point;
 use std::time::{Duration, Instant};
 
@@ -326,6 +326,291 @@ fn phrase_key(p: &str) -> Option<&'static str> {
     })
 }
 
+/// A count after "volume up": nothing = `plain`, "a bit" = 1, "a lot" = 5, "3" / "three times".
+fn amount(rest: &[&str], plain: usize) -> Option<usize> {
+    match rest {
+        [] => Some(plain),
+        ["a", "bit" | "little"] | ["bit" | "little"] | ["slightly"] => Some(1),
+        ["a", "lot"] | ["a", "lot", "more"] | ["lot"] | ["much"] | ["way"] => Some(5),
+        [n] | [n, "times" | "time"] => number(n).map(|n| n.clamp(1, 20) as usize),
+        _ => None,
+    }
+}
+
+/// One press of a media key, `n` times.
+fn media(keysym: &str, n: usize) -> Vec<Action> {
+    (0..n)
+        .map(|_| Action::Key {
+            keys: keysym.into(),
+        })
+        .collect()
+}
+
+fn ordinal(w: &str) -> Option<i32> {
+    ["first", "second", "third", "fourth", "fifth", "sixth"]
+        .iter()
+        .position(|o| *o == w)
+        .map(|i| i as i32 + 1)
+}
+
+/// Words that mean this is not "switch to a window by name" even though it starts that way.
+const NOT_A_WINDOW: &[&str] = &[
+    "next",
+    "previous",
+    "prior",
+    "last",
+    "tab",
+    "tabs",
+    "page",
+    "top",
+    "bottom",
+    "workspace",
+    "workspaces",
+    "desktop",
+    "monitor",
+    "screen",
+    "left",
+    "right",
+    "back",
+    "forward",
+    "it",
+    "that",
+    "this",
+    "there",
+    "here",
+    "the",
+    "a",
+    "an",
+    "my",
+    "up",
+    "down",
+    "sleep",
+    "off",
+];
+
+/// Desktop, window and media commands that need no model: workspaces, windows, volume, tracks.
+/// Everything here is reversible; closing a window is the one that asks first (in the executor).
+fn parse_desktop(ws: &[Word], phrase: &str) -> Option<Vec<Action>> {
+    let workspace = |to: &str| Some(vec![Action::Workspace { to: to.into() }]);
+    let window = |op: WindowOp| Some(vec![Action::Window { op, title: None }]);
+    // Whole-phrase commands.
+    match phrase {
+        "next workspace"
+        | "switch workspace"
+        | "switch workspaces"
+        | "change workspace"
+        | "next desktop"
+        | "switch desktop"
+        | "change desktop"
+        | "workspace right"
+        | "desktop right"
+        | "next virtual desktop"
+        | "go to the next workspace"
+        | "go to next workspace"
+        | "move to the next workspace"
+        | "switch to the next workspace"
+        | "switch to next workspace"
+        | "go to the next desktop" => return workspace("next"),
+        "previous workspace"
+        | "prior workspace"
+        | "previous desktop"
+        | "workspace left"
+        | "desktop left"
+        | "previous virtual desktop"
+        | "go to the previous workspace"
+        | "go to previous workspace"
+        | "move to the previous workspace"
+        | "switch to the previous workspace"
+        | "switch to previous workspace"
+        | "go to the previous desktop" => return workspace("previous"),
+        "show desktop"
+        | "show the desktop"
+        | "show my desktop"
+        | "minimize all"
+        | "minimize all windows"
+        | "minimize everything"
+        | "minimise all"
+        | "minimise everything" => return window(WindowOp::ShowDesktop),
+        "minimize"
+        | "minimize window"
+        | "minimize this window"
+        | "minimize the window"
+        | "minimize the current window"
+        | "minimise"
+        | "minimise window"
+        | "minimise this window"
+        | "minimise the window" => return window(WindowOp::Minimize),
+        "maximize"
+        | "maximize window"
+        | "maximize this window"
+        | "maximize the window"
+        | "maximize the current window"
+        | "maximise"
+        | "maximise window"
+        | "maximise this window"
+        | "maximise the window" => return window(WindowOp::Maximize),
+        "restore window"
+        | "restore the window"
+        | "restore this window"
+        | "unmaximize"
+        | "unmaximize window"
+        | "unmaximize the window"
+        | "unmaximise"
+        | "unmaximise window" => return window(WindowOp::Restore),
+        "fullscreen"
+        | "full screen"
+        | "go fullscreen"
+        | "go full screen"
+        | "make it fullscreen"
+        | "make it full screen"
+        | "enter fullscreen"
+        | "enter full screen"
+        | "make this fullscreen"
+        | "make this window fullscreen" => return window(WindowOp::Fullscreen),
+        "exit fullscreen" | "exit full screen" | "leave fullscreen" | "leave full screen"
+        | "stop fullscreen" | "stop full screen" | "un fullscreen" | "unfullscreen" => {
+            return window(WindowOp::ExitFullscreen)
+        }
+        "close window"
+        | "close the window"
+        | "close this window"
+        | "close the current window"
+        | "close current window" => return window(WindowOp::Close),
+        "next window" | "switch window" | "switch windows" | "change window" | "alt tab" => {
+            return Some(key("alt+Tab"))
+        }
+        "previous window" | "prior window" => return Some(key("alt+shift+Tab")),
+        "reopen tab"
+        | "reopen the tab"
+        | "reopen closed tab"
+        | "reopen the closed tab"
+        | "restore tab"
+        | "restore the tab"
+        | "undo close tab" => return Some(key("ctrl+shift+t")),
+        // Media
+        "mute" | "unmute" | "mute sound" | "mute the sound" | "mute volume" | "mute the volume"
+        | "toggle mute" | "sound off" | "sound on" => return Some(key("XF86AudioMute")),
+        "play music" | "pause music" | "play the music" | "pause the music" | "resume music"
+        | "resume the music" | "play pause" | "play or pause" | "play song" | "pause song"
+        | "pause the song" | "play the song" | "pause the video" | "play the video"
+        | "resume the video" | "pause video" | "play video" => return Some(key("XF86AudioPlay")),
+        "next song" | "next track" | "skip song" | "skip track" | "skip this song"
+        | "skip this track" | "play next song" | "play the next song" | "next music" => {
+            return Some(key("XF86AudioNext"))
+        }
+        "previous song"
+        | "previous track"
+        | "last song"
+        | "last track"
+        | "play previous song"
+        | "play the previous song"
+        | "prior song"
+        | "prior track" => return Some(key("XF86AudioPrev")),
+        _ => {}
+    }
+    let toks: Vec<&str> = ws.iter().map(|w| w.low.as_str()).collect();
+    // Volume: "volume up", "turn it down a bit", "louder 3 times".
+    for (head, sym) in [
+        (&["volume", "up"][..], "XF86AudioRaiseVolume"),
+        (&["volume", "higher"][..], "XF86AudioRaiseVolume"),
+        (&["increase", "volume"][..], "XF86AudioRaiseVolume"),
+        (&["increase", "the", "volume"][..], "XF86AudioRaiseVolume"),
+        (&["raise", "volume"][..], "XF86AudioRaiseVolume"),
+        (&["raise", "the", "volume"][..], "XF86AudioRaiseVolume"),
+        (&["turn", "it", "up"][..], "XF86AudioRaiseVolume"),
+        (&["turn", "the", "volume", "up"][..], "XF86AudioRaiseVolume"),
+        (&["turn", "up", "the", "volume"][..], "XF86AudioRaiseVolume"),
+        (&["louder"][..], "XF86AudioRaiseVolume"),
+        (&["volume", "down"][..], "XF86AudioLowerVolume"),
+        (&["volume", "lower"][..], "XF86AudioLowerVolume"),
+        (&["decrease", "volume"][..], "XF86AudioLowerVolume"),
+        (&["decrease", "the", "volume"][..], "XF86AudioLowerVolume"),
+        (&["lower", "volume"][..], "XF86AudioLowerVolume"),
+        (&["lower", "the", "volume"][..], "XF86AudioLowerVolume"),
+        (&["turn", "it", "down"][..], "XF86AudioLowerVolume"),
+        (
+            &["turn", "the", "volume", "down"][..],
+            "XF86AudioLowerVolume",
+        ),
+        (
+            &["turn", "down", "the", "volume"][..],
+            "XF86AudioLowerVolume",
+        ),
+        (&["quieter"][..], "XF86AudioLowerVolume"),
+        (&["softer"][..], "XF86AudioLowerVolume"),
+    ] {
+        if toks.starts_with(head) {
+            return amount(&toks[head.len()..], 2).map(|n| media(sym, n));
+        }
+    }
+    // "workspace 2", "go to desktop three", "switch to the second workspace".
+    let mut t = &toks[..];
+    while matches!(
+        t.first(),
+        Some(&("go" | "switch" | "move" | "change" | "to" | "the" | "show"))
+    ) {
+        t = &t[1..];
+    }
+    match t {
+        [kind @ ("workspace" | "desktop"), n] => {
+            let _ = kind;
+            if let Some(n) = number(n).filter(|n| (1..=9).contains(n)) {
+                return workspace(&n.to_string());
+            }
+        }
+        [o, "workspace" | "desktop"] => {
+            if let Some(n) = ordinal(o) {
+                return workspace(&n.to_string());
+            }
+        }
+        _ => {}
+    }
+    // "switch to firefox", "focus the terminal", "bring up files".
+    let two_word_lead = [
+        ["switch", "to"],
+        ["go", "to"],
+        ["focus", "on"],
+        ["bring", "up"],
+    ]
+    .iter()
+    .any(|lead| toks.starts_with(lead));
+    let rest: Option<&[&str]> = if two_word_lead {
+        Some(&toks[2..])
+    } else if toks.first() == Some(&"focus") {
+        Some(&toks[1..])
+    } else {
+        None
+    };
+    if let Some(rest) = rest {
+        let mut name: Vec<&str> = rest.to_vec();
+        if name.first() == Some(&"the") {
+            name.remove(0);
+        }
+        if matches!(
+            name.last(),
+            Some(&("window" | "app" | "application" | "program"))
+        ) {
+            name.pop();
+        }
+        let plain = !name.is_empty()
+            && name.len() <= 3
+            && name.iter().all(|w| {
+                w.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+            })
+            && !name
+                .iter()
+                .any(|w| NOT_A_WINDOW.contains(w) || number(w).is_some());
+        if plain {
+            return Some(vec![Action::Window {
+                op: WindowOp::Focus,
+                title: Some(name.join(" ")),
+            }]);
+        }
+    }
+    None
+}
+
 fn click(button: MouseButton, count: u32, p: Point) -> Vec<Action> {
     vec![Action::Click {
         x: p.x,
@@ -385,6 +670,7 @@ pub fn parse_instant(
         _ => None,
     }
     .or_else(|| phrase_key(&phrase).map(key))
+    .or_else(|| parse_desktop(&ws, &phrase))
     .or_else(|| match phrase.as_str() {
         "click" | "left click" => Some(click(MouseButton::Left, 1, pointer)),
         "double click" | "double click here" => Some(click(MouseButton::Left, 2, pointer)),
@@ -442,6 +728,113 @@ mod tests {
 
     fn keys(k: &str) -> Action {
         Action::Key { keys: k.into() }
+    }
+
+    fn ws(to: &str) -> Action {
+        Action::Workspace { to: to.into() }
+    }
+
+    fn win(op: WindowOp) -> Action {
+        Action::Window { op, title: None }
+    }
+
+    fn focus(t: &str) -> Action {
+        Action::Window {
+            op: WindowOp::Focus,
+            title: Some(t.into()),
+        }
+    }
+
+    #[test]
+    fn workspaces() {
+        // The phrase that used to go to the model and get stuck.
+        assert_eq!(one("switch workspace"), ws("next"));
+        assert_eq!(one("Switch workspace."), ws("next"));
+        assert_eq!(one("please switch workspace please"), ws("next"));
+        assert_eq!(one("next workspace"), ws("next"));
+        assert_eq!(one("change desktop"), ws("next"));
+        assert_eq!(one("go to the next workspace"), ws("next"));
+        assert_eq!(one("previous workspace"), ws("previous"));
+        assert_eq!(one("workspace left"), ws("previous"));
+        assert_eq!(one("workspace 2"), ws("2"));
+        assert_eq!(one("go to desktop three"), ws("3"));
+        assert_eq!(one("switch to workspace 4"), ws("4"));
+        assert_eq!(one("switch to the second workspace"), ws("2"));
+        assert_eq!(one("first desktop"), ws("1"));
+        // Not ours.
+        assert!(p("workspace 0").is_none());
+        assert!(p("workspace 12").is_none());
+        assert!(p("switch workspace and open firefox").is_none());
+        assert!(p("move this window to workspace 2").is_none());
+    }
+
+    #[test]
+    fn windows() {
+        assert_eq!(one("show desktop"), win(WindowOp::ShowDesktop));
+        assert_eq!(one("show the desktop"), win(WindowOp::ShowDesktop));
+        assert_eq!(one("minimize"), win(WindowOp::Minimize));
+        assert_eq!(one("minimise this window"), win(WindowOp::Minimize));
+        assert_eq!(one("maximize the window"), win(WindowOp::Maximize));
+        assert_eq!(one("restore window"), win(WindowOp::Restore));
+        assert_eq!(one("fullscreen"), win(WindowOp::Fullscreen));
+        assert_eq!(one("make it full screen"), win(WindowOp::Fullscreen));
+        assert_eq!(one("exit fullscreen"), win(WindowOp::ExitFullscreen));
+        assert_eq!(one("close this window"), win(WindowOp::Close));
+        assert_eq!(one("next window"), keys("alt+Tab"));
+        assert_eq!(one("previous window"), keys("alt+shift+Tab"));
+        assert_eq!(one("reopen closed tab"), keys("ctrl+shift+t"));
+        // Closing a *tab* is still the old shortcut, not the window.
+        assert_eq!(one("close tab"), keys("ctrl+w"));
+        assert!(p("close all my windows and open a new one").is_none());
+        assert!(p("minimize the browser and open the calculator").is_none());
+    }
+
+    #[test]
+    fn switching_to_a_window_by_name() {
+        assert_eq!(one("switch to firefox"), focus("firefox"));
+        assert_eq!(one("Go to the terminal"), focus("terminal"));
+        assert_eq!(one("focus files window"), focus("files"));
+        assert_eq!(one("bring up the file manager"), focus("file manager"));
+        assert_eq!(
+            one("focus on visual studio code"),
+            focus("visual studio code")
+        );
+        // These are other commands or tasks, not a window name.
+        assert!(p("switch to the next tab").is_none());
+        assert!(p("go to the top").is_some()); // the existing Home shortcut, not a window
+        assert_eq!(one("go to the top"), keys("Home"));
+        assert!(p("go to the next page").is_none());
+        assert!(p("switch to").is_none());
+        assert!(p("focus").is_none());
+        assert!(p("go to 3").is_none());
+        assert!(p("go to the settings page of my account and change the password").is_none());
+    }
+
+    #[test]
+    fn volume_and_media() {
+        let up = || Action::Key {
+            keys: "XF86AudioRaiseVolume".into(),
+        };
+        let down = || Action::Key {
+            keys: "XF86AudioLowerVolume".into(),
+        };
+        assert_eq!(p("volume up").unwrap(), vec![up(), up()]);
+        assert_eq!(p("louder").unwrap(), vec![up(), up()]);
+        assert_eq!(p("turn the volume down").unwrap(), vec![down(), down()]);
+        assert_eq!(p("volume up a bit").unwrap(), vec![up()]);
+        assert_eq!(p("volume up a lot").unwrap(), vec![up(); 5]);
+        assert_eq!(p("quieter 3 times").unwrap(), vec![down(); 3]);
+        assert_eq!(p("volume down 99").unwrap().len(), 20, "capped");
+        assert_eq!(one("mute"), keys("XF86AudioMute"));
+        assert_eq!(one("unmute"), keys("XF86AudioMute"));
+        assert_eq!(one("play music"), keys("XF86AudioPlay"));
+        assert_eq!(one("pause the music"), keys("XF86AudioPlay"));
+        assert_eq!(one("next song"), keys("XF86AudioNext"));
+        assert_eq!(one("skip this track"), keys("XF86AudioNext"));
+        assert_eq!(one("previous song"), keys("XF86AudioPrev"));
+        // Not ours.
+        assert!(p("volume up until it is loud enough for the neighbours").is_none());
+        assert!(p("play the new album by the band I told you about").is_none());
     }
 
     #[test]

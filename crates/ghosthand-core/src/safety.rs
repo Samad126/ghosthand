@@ -112,6 +112,18 @@ impl SafetyPolicy {
                     Verdict::Deny(format!("not a plain application name: {name}"))
                 }
             }
+            Action::Window {
+                op: crate::action::WindowOp::Close,
+                ..
+            } => Verdict::Confirm(
+                "this closes the active window; anything unsaved in it can be lost".into(),
+            ),
+            Action::Window {
+                op: crate::action::WindowOp::Focus,
+                title,
+            } if title.as_deref().is_none_or(|t| t.trim().is_empty()) => {
+                Verdict::Deny("say which window to bring to the front".into())
+            }
             Action::Type { text } => {
                 let lower = text.to_ascii_lowercase();
                 if self.cfg.confirm_risky && RISKY_SNIPPETS.iter().any(|s| lower.contains(s)) {

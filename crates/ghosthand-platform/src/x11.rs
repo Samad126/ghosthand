@@ -2,11 +2,11 @@
 //! Pure Rust (x11rb) — no libX11/xdotool required.
 
 use crate::keys::{keysym_for_char, keysym_for_name};
-use ghosthand_core::action::MouseButton;
+use ghosthand_core::action::{MouseButton, WindowOp};
 use ghosthand_core::frame::Frame;
 use ghosthand_core::geometry::{Point, Rect, ScreenInfo};
 use ghosthand_core::monitors::{self, MonitorInfo};
-use ghosthand_core::platform::{Platform, WindowInfo};
+use ghosthand_core::platform::{DesktopInfo, Platform, WindowInfo};
 use ghosthand_core::{Error, Result};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -30,6 +30,15 @@ struct Atoms {
     net_wm_name: u32,
     utf8_string: u32,
     wm_class: u32,
+    net_number_of_desktops: u32,
+    net_current_desktop: u32,
+    net_showing_desktop: u32,
+    net_close_window: u32,
+    net_wm_state: u32,
+    net_wm_state_max_vert: u32,
+    net_wm_state_max_horz: u32,
+    net_wm_state_fullscreen: u32,
+    wm_change_state: u32,
 }
 
 struct Keymap {
@@ -150,6 +159,15 @@ impl X11Platform {
             net_wm_name: intern(b"_NET_WM_NAME")?,
             utf8_string: intern(b"UTF8_STRING")?,
             wm_class: intern(b"WM_CLASS")?,
+            net_number_of_desktops: intern(b"_NET_NUMBER_OF_DESKTOPS")?,
+            net_current_desktop: intern(b"_NET_CURRENT_DESKTOP")?,
+            net_showing_desktop: intern(b"_NET_SHOWING_DESKTOP")?,
+            net_close_window: intern(b"_NET_CLOSE_WINDOW")?,
+            net_wm_state: intern(b"_NET_WM_STATE")?,
+            net_wm_state_max_vert: intern(b"_NET_WM_STATE_MAXIMIZED_VERT")?,
+            net_wm_state_max_horz: intern(b"_NET_WM_STATE_MAXIMIZED_HORZ")?,
+            net_wm_state_fullscreen: intern(b"_NET_WM_STATE_FULLSCREEN")?,
+            wm_change_state: intern(b"WM_CHANGE_STATE")?,
         };
         let keymap = Self::load_keymap(&conn)?;
         Ok(Self {
@@ -345,6 +363,30 @@ impl X11Platform {
             ),
             active: win == active,
         })
+    }
+
+    /// A single CARDINAL property of the root window (workspace count, current workspace, ...).
+    fn root_cardinal(&self, atom: u32) -> Option<u32> {
+        self.conn
+            .get_property(false, self.root, atom, AtomEnum::CARDINAL, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().and_then(|mut i| i.next()))
+    }
+
+    /// Ask the window manager to do something, the standard EWMH way: a client message to the
+    /// root window that names `window` (a window manager listens for these).
+    fn ask_wm(&self, window: u32, message: u32, data: [u32; 5]) -> Result<()> {
+        let ev = ClientMessageEvent::new(32, window, message, data);
+        self.conn
+            .send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+                ev,
+            )
+            .map_err(xerr)?;
+        self.conn.flush().map_err(xerr)
     }
 
     fn active_id(&self) -> u32 {
@@ -651,6 +693,80 @@ impl Platform for X11Platform {
             .spawn()
             .map(|_| ())
             .map_err(|e| Error::platform(format!("xdg-open failed: {e}")))
+    }
+
+    fn desktops(&self) -> Result<DesktopInfo> {
+        match (
+            self.root_cardinal(self.atoms.net_number_of_desktops),
+            self.root_cardinal(self.atoms.net_current_desktop),
+        ) {
+            (Some(count), Some(current)) if count > 0 => Ok(DesktopInfo { current, count }),
+            _ => Err(Error::Unsupported(
+                "this window manager does not report its workspaces (no EWMH _NET_CURRENT_DESKTOP)"
+                    .into(),
+            )),
+        }
+    }
+
+    fn switch_desktop(&self, index: u32) -> Result<()> {
+        let d = self.desktops()?;
+        if index >= d.count {
+            return Err(Error::InvalidAction(format!(
+                "there is no workspace {} (there are {})",
+                index + 1,
+                d.count
+            )));
+        }
+        self.ask_wm(
+            self.root,
+            self.atoms.net_current_desktop,
+            [index, 0, 0, 0, 0], // 0 = current time
+        )
+    }
+
+    fn window_op(&self, op: WindowOp) -> Result<()> {
+        // _NET_WM_STATE: [action (0 remove, 1 add), property, property, source (2 = a pager / the
+        // user), 0].
+        let state = |win: u32, add: bool, a: u32, b: u32| {
+            self.ask_wm(
+                win,
+                self.atoms.net_wm_state,
+                [if add { 1 } else { 0 }, a, b, 2, 0],
+            )
+        };
+        let a = &self.atoms;
+        if op == WindowOp::ShowDesktop {
+            // Toggle: if the desktop is already showing, bring the windows back.
+            let showing = self.root_cardinal(a.net_showing_desktop).unwrap_or(0) != 0;
+            return self.ask_wm(
+                self.root,
+                a.net_showing_desktop,
+                [if showing { 0 } else { 1 }, 0, 0, 0, 0],
+            );
+        }
+        if op == WindowOp::Focus {
+            return Err(Error::InvalidAction(
+                "focus needs a window name; it is handled before reaching the platform".into(),
+            ));
+        }
+        let win = self.active_id();
+        if win == 0 {
+            return Err(Error::InvalidAction("there is no active window".into()));
+        }
+        match op {
+            WindowOp::Minimize => self.ask_wm(win, a.wm_change_state, [3, 0, 0, 0, 0]), // IconicState
+            WindowOp::Maximize => {
+                state(win, true, a.net_wm_state_max_vert, a.net_wm_state_max_horz)
+            }
+            WindowOp::Fullscreen => state(win, true, a.net_wm_state_fullscreen, 0),
+            WindowOp::ExitFullscreen => state(win, false, a.net_wm_state_fullscreen, 0),
+            WindowOp::Restore => {
+                state(win, false, a.net_wm_state_max_vert, a.net_wm_state_max_horz)?;
+                state(win, false, a.net_wm_state_fullscreen, 0)
+            }
+            WindowOp::Close => self.ask_wm(win, a.net_close_window, [0, 2, 0, 0, 0]),
+            WindowOp::ShowDesktop | WindowOp::Focus => unreachable!("handled above"),
+        }
     }
 
     fn launch_app(&self, name: &str) -> Result<()> {

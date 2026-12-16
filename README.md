@@ -235,6 +235,30 @@ ghosthand screenshot --monitor 2 -o second.png
 * The layout is re-read every turn, so docking/undocking mid-task is handled; if the chosen monitor disappears, it falls back to the primary one.
 * API: `GET /v1/monitors`, and `GET /v1/screen?monitor=2` (a `region` is then relative to that monitor). Direct `POST /v1/actions` coordinates are always whole-desktop coordinates. Desktop app: **Settings → Monitor**.
 
+## System commands: workspaces, windows, volume
+
+A set of **safe, reversible system commands** that run directly, with no model call, so they are instant and cannot get stuck. Say or type them as the whole request (extra words, "and ...", send it to the model instead):
+
+| Say | Does |
+|---|---|
+| "switch workspace", "next workspace", "workspace right" | next workspace (wraps around) |
+| "previous workspace", "workspace left" | previous workspace |
+| "workspace 2", "go to desktop three", "second workspace" | that workspace (numbered from 1) |
+| "show desktop" | minimise everything (again: bring it back) |
+| "minimize", "maximize", "restore window", "fullscreen", "exit fullscreen" | the active window |
+| "close window" | closes the active window, **after asking you** (Allow / Deny), since unsaved work can be lost |
+| "switch to firefox", "focus the terminal", "go to files" | bring that window to the front (by title or application name) |
+| "next window", "previous window" | Alt+Tab / Alt+Shift+Tab |
+| "volume up", "quieter", "mute", "volume up a lot", "volume down 3" | volume keys (two presses by default, "a bit" = 1, "a lot" = 5, a number up to 20) |
+| "play music", "pause the music", "next song", "previous track" | media keys (play and pause are one key) |
+| "reopen closed tab" | Ctrl+Shift+T |
+
+They sit next to the older instant commands (scroll, tabs, back, reload, copy, paste, undo, zoom, "open firefox", "type hello"). If one cannot be done (no window with that name, a window manager without workspaces), the request goes on to the model instead.
+
+The same operations are tools for the model (`workspace`, `window`), so when it does handle a request it asks the window manager directly instead of guessing a keyboard shortcut, and they are available through the REST API (`{"type":"workspace","to":"next"}`, `{"type":"window","op":"maximize"}`), MCP and `ghosthand act workspace next`, `ghosthand act window focus firefox`. In `guide` and `background` modes they are refused like any other input, and `dry-run` only says what it would do.
+
+How: workspaces and window state use the standard window-manager requests (EWMH, the same ones a desktop pager sends), so they work on Cinnamon, GNOME on X11, KDE, Xfce and most others, and `ghosthand doctor` tells you whether yours reports its workspaces. Volume and media use the keyboard's media keys, so they need a desktop that handles them (most do). **Deliberately not included:** anything that locks the screen, logs out, sleeps or powers off, closes apps other than the active window, or deletes files. X11 only. Tested here against a stand-in window manager and the mock platform; not yet run against every desktop.
+
 ## Instant commands
 
 Simple requests skip the model entirely: they are matched by a small built-in grammar, run in about a millisecond, and go through exactly the same safety policy, click-rate cap and blocked-window rules as everything else. They work from `run`, `listen` (spoken), the API (`POST /v1/sessions`), MCP `run_task` and the desktop app.

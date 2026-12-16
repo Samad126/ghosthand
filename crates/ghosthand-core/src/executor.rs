@@ -1,7 +1,7 @@
 //! Turns [`Action`]s into platform calls, applying safety policy, pacing and redaction.
 
 use crate::a11y::{node_at, usable_nodes, A11yNode};
-use crate::action::{Action, ActionOutcome, MouseButton};
+use crate::action::{Action, ActionOutcome, MouseButton, WindowOp};
 use crate::config::{InputMode, SpeedProfile};
 use crate::error::{Error, Result};
 use crate::frame::Frame;
@@ -555,6 +555,32 @@ impl Executor {
             Action::Launch { name } => {
                 self.platform.launch_app(name)?;
                 Ok(ActionOutcome::ok())
+            }
+            Action::Workspace { to } => {
+                let d = self.platform.desktops()?;
+                let target = crate::desktop::resolve_workspace(to, d)?;
+                self.platform.switch_desktop(target)?;
+                Ok(ActionOutcome::msg(format!(
+                    "now on workspace {} of {}",
+                    target + 1,
+                    d.count
+                )))
+            }
+            Action::Window {
+                op: WindowOp::Focus,
+                title,
+            } => {
+                let query = title.as_deref().unwrap_or("");
+                let windows = self.platform.list_windows()?;
+                let w = crate::desktop::find_window(&windows, query).ok_or_else(|| {
+                    Error::InvalidAction(format!("no open window matches \"{query}\""))
+                })?;
+                self.platform.focus_window(w.id)?;
+                Ok(ActionOutcome::msg(format!("brought “{}” to the front", w.title)))
+            }
+            Action::Window { op, .. } => {
+                self.platform.window_op(*op)?;
+                Ok(ActionOutcome::msg(action.describe()))
             }
             Action::Annotate { item } => {
                 let id = self.overlay.draw(item.clone())?;

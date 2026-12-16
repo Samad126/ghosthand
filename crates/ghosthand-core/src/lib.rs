@@ -7,6 +7,7 @@ pub mod audio;
 pub mod config;
 pub mod confirm;
 pub mod decide;
+pub mod desktop;
 pub mod error;
 pub mod event;
 pub mod executor;
