@@ -1,0 +1,387 @@
+//! End-to-end agent-loop tests: mock screen + scripted model.
+
+use async_trait::async_trait;
+use ghosthand_agent::{Agent, StartOptions};
+use ghosthand_core::config::{Config, SpeedProfile};
+use ghosthand_core::event::{Event, SessionState};
+use ghosthand_core::geometry::Point;
+use ghosthand_core::mock::{Call, MockPlatform};
+use ghosthand_core::model::*;
+use ghosthand_core::platform::Platform;
+use ghosthand_core::{Frame, Result};
+use ghosthand_models::mock::{ScriptedCall, Turn};
+use ghosthand_models::MockProvider;
+use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::timeout;
+
+fn call(name: &str, input: serde_json::Value) -> ScriptedCall {
+    ScriptedCall {
+        name: name.into(),
+        input,
+    }
+}
+
+fn turn(text: &str, calls: Vec<ScriptedCall>) -> Turn {
+    Turn {
+        text: text.into(),
+        tool_calls: calls,
+    }
+}
+
+fn fast_config() -> Config {
+    let mut c = Config::default();
+    c.agent.speed = SpeedProfile::Fastest;
+    c.agent.mouse_speed = 0.0;
+    c.agent.show_overlay = false;
+    c
+}
+
+fn agent(mock: &Arc<MockPlatform>, provider: Arc<dyn ModelProvider>) -> Agent {
+    Agent::new(mock.clone(), provider, fast_config())
+}
+
+/// Provider that can block a given call until released, and runs a hook before each call.
+struct Hooked {
+    inner: Arc<MockProvider>,
+    calls: AtomicUsize,
+    gate_on: Option<usize>,
+    gate: Arc<Notify>,
+    reached: Arc<Notify>,
+    hook: Box<dyn Fn(usize) + Send + Sync>,
+}
+
+impl Hooked {
+    fn new(turns: Vec<Turn>) -> Self {
+        Self {
+            inner: Arc::new(MockProvider::new(turns)),
+            calls: AtomicUsize::new(0),
+            gate_on: None,
+            gate: Arc::new(Notify::new()),
+            reached: Arc::new(Notify::new()),
+            hook: Box::new(|_| {}),
+        }
+    }
+}
+
+#[async_trait]
+impl ModelProvider for Hooked {
+    fn name(&self) -> &str {
+        "hooked"
+    }
+    fn model(&self) -> &str {
+        "hooked"
+    }
+    async fn stream(&self, req: ModelRequest) -> Result<ChunkStream> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        (self.hook)(n);
+        if self.gate_on == Some(n) {
+            self.reached.notify_one();
+            self.gate.notified().await;
+        }
+        self.inner.stream(req).await
+    }
+}
+
+async fn finish(s: &ghosthand_agent::Session) -> ghosthand_agent::SessionResult {
+    timeout(Duration::from_secs(10), s.wait())
+        .await
+        .expect("session timed out")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_a_task_end_to_end() {
+    let mock = Arc::new(MockPlatform::new(400, 300));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn(
+            "Clicking the button.",
+            vec![
+                call("click", json!({"x": 100, "y": 50})),
+                call("type", json!({"text": "hi"})),
+            ],
+        ),
+        turn("", vec![call("done", json!({"summary": "typed hi"}))]),
+    ]));
+    let s = agent(&mock, provider.clone()).start(
+        "click then type hi",
+        StartOptions {
+            emit_frames: true,
+            ..Default::default()
+        },
+    );
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    assert_eq!(r.summary.as_deref(), Some("typed hi"));
+
+    let calls = mock.calls();
+    assert!(calls.contains(&Call::Move(Point::new(100, 50))));
+    assert!(calls.contains(&Call::Type("hi".into())));
+
+    // Second request carries tool results for both calls, then a fresh screenshot.
+    let reqs = provider.requests();
+    assert_eq!(reqs.len(), 2);
+    let last = reqs[1].messages.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    let results = last
+        .content
+        .iter()
+        .filter(|b| matches!(b, ContentBlock::ToolResult { .. }))
+        .count();
+    assert_eq!(results, 2);
+    assert!(
+        last.content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Image { .. }))
+            || last
+                .content
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text.contains("not changed")))
+    );
+
+    let ev = s.events();
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, Event::Thinking { text } if text.contains("Clicking"))));
+    assert!(ev.iter().any(|e| matches!(e, Event::Frame { .. })));
+    let started = ev
+        .iter()
+        .filter(|e| matches!(e, Event::ActionStarted { .. }))
+        .count();
+    let finished = ev
+        .iter()
+        .filter(|e| matches!(e, Event::ActionFinished { .. }))
+        .count();
+    assert_eq!((started, finished), (2, 2));
+    assert!(matches!(
+        ev.last().unwrap(),
+        Event::State {
+            state: SessionState::Finished
+        }
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn maps_model_coordinates_to_real_screen() {
+    let mock = Arc::new(MockPlatform::new(2560, 1440)); // downscaled to 1280x720 for the model
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("click", json!({"x": 10, "y": 20}))]),
+        turn("all done", vec![]),
+    ]));
+    let s = agent(&mock, provider).start("t", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    assert_eq!(r.summary.as_deref(), Some("all done"));
+    assert!(mock.calls().contains(&Call::Move(Point::new(20, 40))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn denied_actions_become_errors_the_model_can_see() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("key", json!({"keys": "ctrl+alt+Delete"}))]),
+        turn("ok, gave up", vec![]),
+    ]));
+    let s = agent(&mock, provider.clone()).start("t", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert!(mock.calls().is_empty());
+    let reqs = provider.requests();
+    let blocks = &reqs[1].messages.last().unwrap().content;
+    assert!(blocks.iter().any(
+        |b| matches!(b, ContentBlock::ToolResult { is_error: true, content, .. }
+        if matches!(&content[0], ContentBlock::Text { text } if text.contains("blocked")))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_tool_arguments_are_recoverable() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("click", json!({"x": "nope"}))]),
+        turn("fine", vec![]),
+    ]));
+    let s = agent(&mock, provider).start("t", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_interrupts_a_long_wait_quickly() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![turn(
+        "",
+        vec![call("wait", json!({"ms": 10000}))],
+    )]));
+    let s = agent(&mock, provider).start("t", StartOptions::default());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let t = std::time::Instant::now();
+    s.stop("test");
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Stopped);
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        t.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_switch_flag_alone_stops_the_session() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![turn(
+        "",
+        vec![call("wait", json!({"ms": 10000}))],
+    )]));
+    let s = agent(&mock, provider).start("t", StartOptions::default());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.stop_flag().store(true, Ordering::SeqCst); // what a hardware hotkey watcher does
+    assert_eq!(finish(&s).await.state, SessionState::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_message_steers_the_next_request() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let mut h = Hooked::new(vec![turn("ok, switching", vec![])]);
+    h.gate_on = Some(0); // first model call never returns on its own
+    let reached = h.reached.clone();
+    let h = Arc::new(h);
+    let s = agent(&mock, h.clone()).start("original task", StartOptions::default());
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    s.send_message("actually do something else");
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    let reqs = h.inner.requests();
+    assert_eq!(reqs.len(), 1); // call 0 was cancelled; call 1 reached the inner provider
+    let text: String = reqs[0]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(text.contains("User update: actually do something else"));
+    assert!(s
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::UserMessage { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_and_resume() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let mut h = Hooked::new(vec![turn("finished", vec![])]);
+    h.gate_on = Some(0);
+    let reached = h.reached.clone();
+    let h = Arc::new(h);
+    let s = agent(&mock, h.clone()).start("t", StartOptions::default());
+    timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    s.pause();
+    for _ in 0..100 {
+        if s.state() == SessionState::Paused {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(s.state(), SessionState::Paused);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        h.calls.load(Ordering::SeqCst),
+        1,
+        "no model calls while paused"
+    );
+    s.resume();
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn aborts_when_the_human_moves_the_mouse() {
+    let mock = Arc::new(MockPlatform::new(1000, 1000));
+    let mut h = Hooked::new(vec![
+        turn("", vec![call("click", json!({"x": 10, "y": 10}))]),
+        turn("", vec![call("click", json!({"x": 20, "y": 20}))]),
+    ]);
+    let m = mock.clone();
+    h.hook = Box::new(move |n| {
+        if n == 1 {
+            m.mouse_move(Point::new(800, 800)).unwrap(); // the human grabs the mouse
+        }
+    });
+    let s = agent(&mock, Arc::new(h)).start("t", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Stopped);
+    assert_eq!(r.summary.as_deref(), Some("user took over the mouse"));
+    // The second click never happened.
+    assert!(!mock.calls().contains(&Call::Move(Point::new(20, 20))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn step_limit_and_failure_limit() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let turns = (0..10)
+        .map(|_| turn("", vec![call("wait", json!({"ms": 1}))]))
+        .collect();
+    let s = agent(&mock, Arc::new(MockProvider::new(turns))).start(
+        "t",
+        StartOptions {
+            max_steps: Some(3),
+            ..Default::default()
+        },
+    );
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Stopped);
+    assert!(r.summary.unwrap().contains("step limit"));
+
+    let turns = (0..10)
+        .map(|_| turn("", vec![call("bogus", json!({}))]))
+        .collect();
+    let s = agent(&mock, Arc::new(MockProvider::new(turns))).start("t", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Failed);
+    assert!(r.error.unwrap().contains("consecutive"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_error_fails_the_session() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let s = agent(&mock, Arc::new(MockProvider::new(vec![]))).start("t", StartOptions::default());
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Failed);
+    assert!(r.error.unwrap().contains("exhausted"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blackout_regions_never_reach_the_model() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    mock.set_frame(Frame::solid(100, 100, [200, 200, 200, 255]));
+    let mut cfg = fast_config();
+    cfg.safety.blackout_regions = vec![ghosthand_core::Rect::new(0, 0, 100, 100)];
+    let provider = Arc::new(MockProvider::new(vec![turn("done", vec![])]));
+    let s = Agent::new(mock, provider.clone(), cfg).start("t", StartOptions::default());
+    finish(&s).await;
+    let first = &provider.requests()[0];
+    let img = first.messages[0]
+        .content
+        .iter()
+        .find_map(|b| {
+            if let ContentBlock::Image { image } = b {
+                Some(image.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    // A fully blacked-out frame compresses to a near-black JPEG; decode and check.
+    let bytes = img.bytes().unwrap();
+    let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert!(decoded.pixels().all(|p| p.0.iter().all(|c| *c < 8)));
+}

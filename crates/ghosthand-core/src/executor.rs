@@ -84,6 +84,10 @@ impl Executor {
         &self.platform
     }
 
+    pub fn overlay(&self) -> &Arc<dyn Overlay> {
+        &self.overlay
+    }
+
     pub fn stop_flag(&self) -> Arc<AtomicBool> {
         self.stop.clone()
     }

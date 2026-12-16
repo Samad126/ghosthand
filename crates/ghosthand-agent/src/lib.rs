@@ -1,0 +1,639 @@
+//! The Ghosthand agent loop.
+//!
+//! A session streams a model response and **executes each tool call the moment it is
+//! complete**, while the rest of the response is still arriving — the same
+//! "act while thinking" behaviour Skydive is built around. It can be steered, paused,
+//! or stopped at any point, including in the middle of a mouse movement.
+
+mod coords;
+mod history;
+mod session;
+
+pub use coords::Scale;
+pub use history::{prune_images, push_user};
+pub use session::{Session, SessionResult};
+
+use futures::StreamExt;
+use ghosthand_core::action::{Action, ActionOutcome};
+use ghosthand_core::config::{Config, SpeedProfile};
+use ghosthand_core::event::{Event, SessionState};
+use ghosthand_core::executor::{Confirmer, DenyUnconfirmed, Executor};
+use ghosthand_core::frame::{EncodedImage, Frame};
+use ghosthand_core::geometry::{Point, Rect};
+use ghosthand_core::model::{
+    ContentBlock, Message, ModelChunk, ModelProvider, ModelRequest, StopReason,
+};
+use ghosthand_core::overlay::{NullOverlay, Overlay, OverlayItem};
+use ghosthand_core::platform::Platform;
+use ghosthand_core::safety::SafetyPolicy;
+use ghosthand_core::tools::{action_tools, parse_tool_call, DEFAULT_SYSTEM_PROMPT};
+use ghosthand_core::{Error, Result};
+use session::{Control, Shared};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+/// How many screenshots stay in the conversation.
+const KEEP_IMAGES: usize = 3;
+/// Cursor drift (pixels) between our actions that we treat as the human grabbing the mouse.
+const TAKEOVER_PX: i32 = 40;
+const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// Emit a [`Event::Frame`] for every screenshot the agent looks at.
+    pub emit_frames: bool,
+    pub speed: Option<SpeedProfile>,
+    pub mouse_speed: Option<f32>,
+    pub max_steps: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct Agent {
+    platform: Arc<dyn Platform>,
+    overlay: Arc<dyn Overlay>,
+    provider: Arc<dyn ModelProvider>,
+    config: Config,
+    confirmer: Arc<dyn Confirmer>,
+}
+
+impl Agent {
+    pub fn new(
+        platform: Arc<dyn Platform>,
+        provider: Arc<dyn ModelProvider>,
+        config: Config,
+    ) -> Self {
+        Self {
+            platform,
+            overlay: Arc::new(NullOverlay),
+            provider,
+            config,
+            confirmer: Arc::new(DenyUnconfirmed),
+        }
+    }
+
+    pub fn with_overlay(mut self, overlay: Arc<dyn Overlay>) -> Self {
+        self.overlay = overlay;
+        self
+    }
+
+    pub fn with_confirmer(mut self, c: Arc<dyn Confirmer>) -> Self {
+        self.confirmer = c;
+        self
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub fn platform(&self) -> &Arc<dyn Platform> {
+        &self.platform
+    }
+
+    /// Start a session. Must be called inside a Tokio runtime.
+    pub fn start(&self, task: impl Into<String>, opts: StartOptions) -> Session {
+        let task = task.into();
+        let stop = Arc::new(AtomicBool::new(false));
+        let speed = opts.speed.unwrap_or(self.config.agent.speed);
+        let mouse_speed = opts.mouse_speed.unwrap_or(self.config.agent.mouse_speed);
+        let executor = Executor::new(
+            self.platform.clone(),
+            self.overlay.clone(),
+            SafetyPolicy::new(self.config.safety.clone()),
+        )
+        .with_speed(speed, mouse_speed)
+        .with_confirmer(self.confirmer.clone())
+        .with_stop_flag(stop.clone());
+
+        let (session, ctrl_rx) = Session::new(task.clone(), stop);
+        let runner = Runner {
+            executor: Arc::new(executor),
+            provider: self.provider.clone(),
+            shared: session.shared.clone(),
+            ctrl_rx,
+            ctrl_closed: false,
+            cfg: self.config.clone(),
+            emit_frames: opts.emit_frames,
+            max_steps: opts.max_steps.unwrap_or(self.config.agent.max_steps),
+            scale: Scale::IDENTITY,
+            last_frame: None,
+            last_cursor: None,
+            pending: vec![],
+            paused: false,
+            action_index: 0,
+            task,
+        };
+        tokio::spawn(runner.run());
+        session
+    }
+}
+
+enum Outcome {
+    Finished(String),
+    Stopped(String),
+}
+
+enum Flow {
+    Continue,
+    Interrupt,
+    Stop(String),
+}
+
+enum ToolEnd {
+    Result(ContentBlock),
+    Done(String, ContentBlock),
+    Abort(String),
+}
+
+struct Runner {
+    executor: Arc<Executor>,
+    provider: Arc<dyn ModelProvider>,
+    shared: Arc<Shared>,
+    ctrl_rx: mpsc::UnboundedReceiver<Control>,
+    ctrl_closed: bool,
+    cfg: Config,
+    emit_frames: bool,
+    max_steps: u32,
+    scale: Scale,
+    last_frame: Option<Frame>,
+    last_cursor: Option<Point>,
+    pending: Vec<String>,
+    paused: bool,
+    action_index: u64,
+    task: String,
+}
+
+fn tool_result(id: &str, content: Vec<ContentBlock>, is_error: bool) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: id.to_string(),
+        content,
+        is_error,
+    }
+}
+
+impl Runner {
+    async fn run(mut self) {
+        self.shared.set_state(SessionState::Running);
+        let res = self.run_inner().await;
+        let (state, summary, error) = match res {
+            Ok(Outcome::Finished(s)) => {
+                self.shared.emit(Event::Finished { summary: s.clone() });
+                (SessionState::Finished, Some(s), None)
+            }
+            Ok(Outcome::Stopped(r)) => {
+                self.shared.emit(Event::Stopped { reason: r.clone() });
+                (SessionState::Stopped, Some(r), None)
+            }
+            Err(Error::Stopped) => {
+                self.shared.emit(Event::Stopped {
+                    reason: "stopped".into(),
+                });
+                (SessionState::Stopped, Some("stopped".into()), None)
+            }
+            Err(e) => {
+                self.shared.emit(Event::Error {
+                    message: e.to_string(),
+                });
+                (SessionState::Failed, None, Some(e.to_string()))
+            }
+        };
+        let _ = self.executor.overlay().clear();
+        *self.shared.result.lock().unwrap() = Some(SessionResult {
+            state,
+            summary,
+            error,
+        });
+        self.shared.set_state(state);
+    }
+
+    async fn blocking<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Executor) -> Result<T> + Send + 'static,
+    {
+        let ex = self.executor.clone();
+        tokio::task::spawn_blocking(move || f(&ex))
+            .await
+            .map_err(|e| Error::Other(format!("worker failed: {e}")))?
+    }
+
+    fn status(&self, text: impl Into<String>) {
+        if self.cfg.agent.show_overlay {
+            let _ = self
+                .executor
+                .overlay()
+                .draw(OverlayItem::Status { text: text.into() });
+        }
+    }
+
+    fn apply_control(&mut self, c: Control) -> Flow {
+        match c {
+            Control::Message(m) => {
+                self.shared.emit(Event::UserMessage { text: m.clone() });
+                self.pending.push(m);
+                Flow::Interrupt
+            }
+            Control::Stop(r) => Flow::Stop(r),
+            Control::Pause => {
+                self.paused = true;
+                Flow::Continue
+            }
+            Control::Resume => {
+                self.paused = false;
+                Flow::Continue
+            }
+        }
+    }
+
+    /// Drain queued control messages without waiting.
+    fn poll_control(&mut self) -> Flow {
+        if self.executor.stop_flag().load(Ordering::SeqCst) {
+            return Flow::Stop("stopped".into());
+        }
+        let mut flow = Flow::Continue;
+        while let Ok(c) = self.ctrl_rx.try_recv() {
+            match self.apply_control(c) {
+                Flow::Stop(r) => return Flow::Stop(r),
+                Flow::Interrupt => flow = Flow::Interrupt,
+                Flow::Continue => {}
+            }
+        }
+        flow
+    }
+
+    async fn wait_while_paused(&mut self) -> Option<String> {
+        if !self.paused {
+            return None;
+        }
+        self.shared.set_state(SessionState::Paused);
+        while self.paused {
+            match self.ctrl_rx.recv().await {
+                Some(c) => {
+                    if let Flow::Stop(r) = self.apply_control(c) {
+                        return Some(r);
+                    }
+                }
+                None => break,
+            }
+            if self.executor.stop_flag().load(Ordering::SeqCst) {
+                return Some("stopped".into());
+            }
+        }
+        self.shared.set_state(SessionState::Running);
+        None
+    }
+
+    /// Capture, redact, downscale and encode the screen (or a region of it).
+    async fn observe(&mut self, region: Option<Rect>) -> Result<(EncodedImage, bool, (u32, u32))> {
+        let max_side = self.cfg.agent.max_image_side;
+        let quality = self.cfg.agent.jpeg_quality;
+        let (img, shown, real) = self
+            .blocking(move |ex| {
+                let frame = ex.capture(region)?;
+                let real = (frame.width, frame.height);
+                let shown = frame.downscale(max_side);
+                let img = shown.to_jpeg(quality)?;
+                Ok((img, shown, real))
+            })
+            .await?;
+        let mut changed = true;
+        if region.is_none() {
+            self.scale = Scale::new(real, (shown.width, shown.height));
+            changed = self
+                .last_frame
+                .as_ref()
+                .is_none_or(|l| l.diff_ratio(&shown) > 0.002);
+            self.last_frame = Some(shown);
+        }
+        if self.emit_frames {
+            self.shared.emit(Event::Frame { image: img.clone() });
+        }
+        Ok((img, changed, real))
+    }
+
+    async fn run_tool(&mut self, id: String, name: String, input: serde_json::Value) -> ToolEnd {
+        let action = match parse_tool_call(&name, &input) {
+            Ok(a) => a,
+            Err(e) => {
+                return ToolEnd::Result(tool_result(
+                    &id,
+                    vec![ContentBlock::text(e.to_string())],
+                    true,
+                ))
+            }
+        };
+        if let Action::Done { summary } = &action {
+            let block = tool_result(&id, vec![ContentBlock::text("done")], false);
+            return ToolEnd::Done(summary.clone(), block);
+        }
+        let real_action = self.scale.to_real(&action);
+        self.action_index += 1;
+        let index = self.action_index;
+
+        // The human grabbed the mouse since our last action? Back off.
+        if real_action.is_mutating() && self.cfg.safety.abort_on_user_input {
+            if let (Some(last), Ok(now)) = (
+                self.last_cursor,
+                self.blocking(|ex| ex.platform().cursor_position()).await,
+            ) {
+                if (now.x - last.x).abs() > TAKEOVER_PX || (now.y - last.y).abs() > TAKEOVER_PX {
+                    return ToolEnd::Abort("user took over the mouse".into());
+                }
+            }
+        }
+
+        self.shared.emit(Event::ActionStarted {
+            index,
+            action: real_action.clone(),
+        });
+        self.status(format!("Ghosthand: {}", real_action.name()));
+
+        let result = if let Action::Screenshot { region } = &action {
+            // Whole-screen shots refresh the coordinate mapping; crops are read-only detail views.
+            let region = region.map(|_| match &real_action {
+                Action::Screenshot { region } => region.unwrap_or_default(),
+                _ => Rect::default(),
+            });
+            match self.observe(region).await {
+                Ok((img, _, real)) => {
+                    let o = ActionOutcome::msg(format!("{}x{} screenshot", real.0, real.1))
+                        .with_image(img);
+                    Ok(o)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let a = real_action.clone();
+            self.blocking(move |ex| ex.execute(&a)).await
+        };
+
+        match result {
+            Ok(outcome) => {
+                if real_action.is_mutating() {
+                    if let Ok(p) = self.blocking(|ex| ex.platform().cursor_position()).await {
+                        self.last_cursor = Some(p);
+                    }
+                }
+                self.shared.emit(Event::ActionFinished {
+                    index,
+                    action: real_action,
+                    outcome: outcome.clone(),
+                });
+                let mut content = vec![];
+                match (&outcome.message, &outcome.data) {
+                    (_, Some(d)) => content.push(ContentBlock::text(d.to_string())),
+                    (Some(m), None) => content.push(ContentBlock::text(m.clone())),
+                    (None, None) => content.push(ContentBlock::text("ok")),
+                }
+                if let Some(img) = outcome.image {
+                    content.push(ContentBlock::Image { image: img });
+                }
+                ToolEnd::Result(tool_result(&id, content, !outcome.ok))
+            }
+            Err(Error::Stopped) => ToolEnd::Abort("stopped".into()),
+            Err(e) => {
+                let outcome = ActionOutcome::err(e.to_string());
+                self.shared.emit(Event::ActionFinished {
+                    index,
+                    action: real_action,
+                    outcome,
+                });
+                ToolEnd::Result(tool_result(
+                    &id,
+                    vec![ContentBlock::text(e.to_string())],
+                    true,
+                ))
+            }
+        }
+    }
+
+    async fn run_inner(&mut self) -> Result<Outcome> {
+        let (img, _, real) = self.observe(None).await?;
+        let mut history: Vec<Message> = vec![Message {
+            role: ghosthand_core::model::Role::User,
+            content: vec![
+                ContentBlock::text(self.task.clone()),
+                ContentBlock::text(format!(
+                    "The screen is {}x{} pixels; the screenshot is {}x{}. Coordinates refer to the screenshot.",
+                    real.0, real.1, img.width, img.height
+                )),
+                ContentBlock::Image { image: img },
+            ],
+        }];
+        let system = self
+            .cfg
+            .agent
+            .system_prompt
+            .clone()
+            .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+        let mut failures = 0u32;
+
+        for _turn in 0..self.max_steps {
+            if let Some(r) = self.wait_while_paused().await {
+                return Ok(Outcome::Stopped(r));
+            }
+            if let Flow::Stop(r) = self.poll_control() {
+                return Ok(Outcome::Stopped(r));
+            }
+            if !self.pending.is_empty() {
+                let texts = std::mem::take(&mut self.pending);
+                push_user(
+                    &mut history,
+                    texts
+                        .into_iter()
+                        .map(|t| ContentBlock::text(format!("User update: {t}")))
+                        .collect(),
+                );
+            }
+            prune_images(&mut history, KEEP_IMAGES);
+            self.status("Ghosthand: thinking…");
+
+            let req = ModelRequest {
+                system: Some(system.clone()),
+                messages: history.clone(),
+                tools: action_tools(),
+                max_tokens: 2048,
+                temperature: None,
+            };
+            let provider = self.provider.clone();
+
+            // Connect (cancellable by Stop / steering).
+            enum Connect {
+                Stream(Result<ghosthand_core::model::ChunkStream>),
+                Ctrl(Option<Control>),
+            }
+            let connected = {
+                let closed = self.ctrl_closed;
+                tokio::select! {
+                    biased;
+                    c = self.ctrl_rx.recv(), if !closed => Connect::Ctrl(c),
+                    s = provider.stream(req) => Connect::Stream(s),
+                }
+            };
+            let mut stream = match connected {
+                Connect::Stream(s) => s?,
+                Connect::Ctrl(None) => {
+                    self.ctrl_closed = true;
+                    continue;
+                }
+                Connect::Ctrl(Some(c)) => match self.apply_control(c) {
+                    Flow::Stop(r) => return Ok(Outcome::Stopped(r)),
+                    _ => continue, // steering text is added at the top of the next turn
+                },
+            };
+
+            let mut text = String::new();
+            let mut uses: Vec<ContentBlock> = vec![];
+            let mut results: Vec<ContentBlock> = vec![];
+            let mut interrupted = false;
+            let mut finished: Option<String> = None;
+            let mut fresh_screenshot = false;
+            let mut stop_reason = None;
+
+            loop {
+                enum Ev {
+                    Chunk(Option<Result<ModelChunk>>),
+                    Ctrl(Option<Control>),
+                }
+                let ev = {
+                    let closed = self.ctrl_closed;
+                    tokio::select! {
+                        biased;
+                        c = self.ctrl_rx.recv(), if !closed => Ev::Ctrl(c),
+                        ch = stream.next() => Ev::Chunk(ch),
+                    }
+                };
+                match ev {
+                    Ev::Ctrl(None) => self.ctrl_closed = true,
+                    Ev::Ctrl(Some(c)) => match self.apply_control(c) {
+                        Flow::Stop(r) => return Ok(Outcome::Stopped(r)),
+                        Flow::Interrupt => {
+                            interrupted = true;
+                            break;
+                        }
+                        Flow::Continue => {}
+                    },
+                    Ev::Chunk(None) => break,
+                    Ev::Chunk(Some(Err(e))) => return Err(e),
+                    Ev::Chunk(Some(Ok(chunk))) => match chunk {
+                        ModelChunk::TextDelta(t) => {
+                            text.push_str(&t);
+                            self.shared.emit(Event::Thinking { text: t });
+                        }
+                        ModelChunk::Done { stop_reason: r, .. } => {
+                            stop_reason = Some(r);
+                            break;
+                        }
+                        ModelChunk::ToolCall { id, name, input } => {
+                            uses.push(ContentBlock::ToolUse {
+                                id: id.clone(),
+                                name: name.clone(),
+                                input: input.clone(),
+                            });
+                            match self.poll_control() {
+                                Flow::Stop(r) => return Ok(Outcome::Stopped(r)),
+                                Flow::Interrupt => {
+                                    results.push(tool_result(
+                                        &id,
+                                        vec![ContentBlock::text(
+                                            "skipped: the user sent a new instruction",
+                                        )],
+                                        true,
+                                    ));
+                                    interrupted = true;
+                                    break;
+                                }
+                                Flow::Continue => {}
+                            }
+                            if name == "screenshot" {
+                                fresh_screenshot = true;
+                            }
+                            match self.run_tool(id, name, input).await {
+                                ToolEnd::Result(b) => results.push(b),
+                                ToolEnd::Done(summary, b) => {
+                                    results.push(b);
+                                    finished = Some(summary);
+                                    break;
+                                }
+                                ToolEnd::Abort(r) => return Ok(Outcome::Stopped(r)),
+                            }
+                        }
+                    },
+                }
+            }
+            drop(stream);
+
+            if let Some(summary) = finished {
+                return Ok(Outcome::Finished(summary));
+            }
+            let mut content = vec![];
+            if !text.trim().is_empty() {
+                content.push(ContentBlock::text(text.clone()));
+            }
+            content.extend(uses.iter().cloned());
+            let had_calls = !uses.is_empty();
+            if !content.is_empty() {
+                history.push(Message::assistant(content));
+            }
+            if !had_calls && !interrupted {
+                let summary = text.trim();
+                if stop_reason == Some(StopReason::MaxTokens) {
+                    push_user(&mut history, vec![ContentBlock::text("Continue.")]);
+                    continue;
+                }
+                return Ok(Outcome::Finished(if summary.is_empty() {
+                    "done".into()
+                } else {
+                    summary.to_string()
+                }));
+            }
+
+            // Every tool call needs a result; none may be left dangling.
+            for u in &uses {
+                if let ContentBlock::ToolUse { id, .. } = u {
+                    let has = results.iter().any(|r| matches!(r, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == id));
+                    if !has {
+                        results.push(tool_result(id, vec![ContentBlock::text("skipped")], true));
+                    }
+                }
+            }
+            if !results.is_empty()
+                && results
+                    .iter()
+                    .all(|r| matches!(r, ContentBlock::ToolResult { is_error: true, .. }))
+                && !interrupted
+            {
+                failures += 1;
+                if failures >= MAX_CONSECUTIVE_FAILURES {
+                    return Err(Error::Other(format!("{failures} consecutive failed turns")));
+                }
+            } else {
+                failures = 0;
+            }
+
+            let mut user_blocks = results;
+            if had_calls && !fresh_screenshot {
+                let ex = self.executor.clone();
+                let _ = tokio::task::spawn_blocking(move || ex.settle()).await;
+                if self.executor.stop_flag().load(Ordering::SeqCst) {
+                    return Ok(Outcome::Stopped("stopped".into()));
+                }
+                let (img, changed, _) = self.observe(None).await?;
+                if changed {
+                    user_blocks.push(ContentBlock::text(format!(
+                        "Current screen ({}x{}):",
+                        img.width, img.height
+                    )));
+                    user_blocks.push(ContentBlock::Image { image: img });
+                } else {
+                    user_blocks.push(ContentBlock::text("(the screen has not changed)"));
+                }
+            }
+            push_user(&mut history, user_blocks);
+        }
+        Ok(Outcome::Stopped(format!(
+            "reached the step limit ({})",
+            self.max_steps
+        )))
+    }
+}
