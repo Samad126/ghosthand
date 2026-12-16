@@ -16,6 +16,9 @@ pub struct CreateSessionRequest {
     pub mouse_speed: Option<f32>,
     #[serde(default)]
     pub max_steps: Option<u32>,
+    /// drive | dry_run | guide | background (default: the server's configuration).
+    #[serde(default)]
+    pub mode: Option<crate::config::InputMode>,
     /// Stream the frames the agent looks at as `frame` events.
     #[serde(default)]
     pub emit_frames: bool,

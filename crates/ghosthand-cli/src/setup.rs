@@ -63,6 +63,10 @@ pub struct ModelOpts {
     /// Do not draw the on-screen overlay
     #[arg(long)]
     pub no_overlay: bool,
+    /// drive (default) | dry-run (show, don't act) | guide (explain and point, never act) |
+    /// background (accessibility controls only)
+    #[arg(long)]
+    pub mode: Option<String>,
     /// Write per-action timings to a local file (see `ghosthand replay`)
     #[arg(long)]
     pub latency_log: bool,
@@ -108,6 +112,11 @@ pub fn load_config(common: &CommonOpts, m: &ModelOpts) -> Result<Config> {
     }
     if m.no_overlay {
         cfg.agent.show_overlay = false;
+    }
+    if let Some(mode) = &m.mode {
+        cfg.agent.mode = mode
+            .parse::<ghosthand_core::config::InputMode>()
+            .map_err(|e| anyhow!("{e}"))?;
     }
     if m.latency_log {
         cfg.agent.latency_log = true;

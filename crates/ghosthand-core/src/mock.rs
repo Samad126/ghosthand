@@ -300,6 +300,237 @@ mod tests {
         m
     }
 
+    fn exec_in(m: &Arc<MockPlatform>, mode: crate::config::InputMode) -> (Executor, Arc<Recorder>) {
+        let rec = Arc::new(Recorder::default());
+        let e = Executor::new(
+            m.clone(),
+            rec.clone(),
+            SafetyPolicy::new(SafetyConfig::default()),
+        )
+        .with_speed(SpeedProfile::Fastest, 0.0)
+        .with_mode(mode);
+        (e, rec)
+    }
+
+    fn input_calls(m: &MockPlatform) -> Vec<Call> {
+        m.calls()
+    }
+
+    fn every_kind_of_input() -> Vec<Action> {
+        vec![
+            Action::Click {
+                x: 5,
+                y: 6,
+                button: MouseButton::Left,
+                count: 1,
+            },
+            Action::MouseMove { x: 1, y: 1 },
+            Action::Drag {
+                from_x: 1,
+                from_y: 1,
+                to_x: 9,
+                to_y: 9,
+            },
+            Action::Scroll {
+                x: 1,
+                y: 1,
+                dx: 0,
+                dy: 3,
+            },
+            Action::Type {
+                text: "hello".into(),
+            },
+            Action::Key {
+                keys: "ctrl+t".into(),
+            },
+            Action::OpenUrl {
+                url: "https://example.com".into(),
+            },
+            Action::Launch {
+                name: "firefox".into(),
+            },
+            Action::ClipboardSet { text: "x".into() },
+            Action::FocusWindow { id: 1 },
+        ]
+    }
+
+    #[test]
+    fn dry_run_sends_no_input_but_shows_where_it_would_act() {
+        use crate::config::InputMode;
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_windows(vec![crate::platform::WindowInfo {
+            id: 1,
+            title: "w".into(),
+            class: "c".into(),
+            rect: Rect::new(0, 0, 10, 10),
+            active: false,
+        }]);
+        let (e, rec) = exec_in(&m, InputMode::DryRun);
+        for a in every_kind_of_input() {
+            let out = e.execute(&a).unwrap_or_else(|err| panic!("{a:?}: {err}"));
+            assert!(out.message.unwrap().starts_with("dry-run: would "), "{a:?}");
+        }
+        assert!(
+            input_calls(&m).is_empty(),
+            "nothing may reach the platform: {:?}",
+            m.calls()
+        );
+        assert_eq!(
+            m.cursor_position().unwrap(),
+            Point::new(0, 0),
+            "the real pointer did not move"
+        );
+        let drawn = rec.0.lock().unwrap().clone();
+        assert!(drawn.contains(&OverlayItem::Cursor {
+            at: Point::new(5, 6)
+        }));
+        assert!(drawn
+            .iter()
+            .any(|d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(5, 6))));
+        // Looking is still allowed, and so is waiting for nothing.
+        assert!(e
+            .execute(&Action::Screenshot { region: None })
+            .unwrap()
+            .image
+            .is_some());
+        assert!(e.execute(&Action::ListWindows).is_ok());
+    }
+
+    #[test]
+    fn dry_run_still_applies_denials_and_reports_questions_instead_of_asking() {
+        use crate::config::InputMode;
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let (e, _) = exec_in(&m, InputMode::DryRun);
+        let err = e
+            .execute(&Action::Key {
+                keys: "ctrl+alt+delete".into(),
+            })
+            .unwrap_err();
+        assert!(matches!(err, Error::Denied(_)));
+        // The default confirmer would refuse; in a dry run nothing is asked, it is just reported.
+        let out = e
+            .execute(&Action::Type {
+                text: "sudo rm -rf /".into(),
+            })
+            .unwrap();
+        let msg = out.message.unwrap();
+        assert!(msg.contains("would ask first"), "{msg}");
+        assert!(m.calls().is_empty());
+        // Named controls too.
+        let f = form();
+        let (e, rec) = exec_in(&f, InputMode::DryRun);
+        e.a11y_refresh(10).unwrap();
+        let out = e.execute(&Action::PressControl { n: 2 }).unwrap();
+        assert!(out.message.unwrap().contains("would ask first"));
+        assert!(f.calls().is_empty());
+        assert!(rec
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|d| matches!(d, OverlayItem::Cursor { at } if *at == Point::new(130, 20))));
+    }
+
+    #[test]
+    fn guide_mode_points_and_explains_but_never_acts() {
+        use crate::config::InputMode;
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let (e, rec) = exec_in(&m, InputMode::Guide);
+        for a in every_kind_of_input() {
+            let err = e.execute(&a).unwrap_err();
+            assert!(err.to_string().contains("guide mode"), "{a:?}: {err}");
+        }
+        assert!(m.calls().is_empty());
+        e.execute(&Action::Point {
+            x: 40,
+            y: 50,
+            label: Some("Click here".into()),
+        })
+        .unwrap();
+        let drawn = rec.0.lock().unwrap().clone();
+        assert!(drawn
+            .iter()
+            .any(|d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(40, 50))));
+        assert!(drawn
+            .iter()
+            .any(|d| matches!(d, OverlayItem::Text { text, .. } if text == "Click here")));
+        assert!(e.execute(&Action::Screenshot { region: None }).is_ok());
+        assert!(
+            m.calls().is_empty(),
+            "pointing never moves the real pointer"
+        );
+    }
+
+    #[test]
+    fn background_mode_only_uses_accessibility_controls() {
+        use crate::config::InputMode;
+        let m = form();
+        let (e, _) = exec_in(&m, InputMode::Background);
+        e.a11y_refresh(10).unwrap();
+        for a in [
+            Action::Click {
+                x: 5,
+                y: 6,
+                button: MouseButton::Left,
+                count: 1,
+            },
+            Action::MouseMove { x: 1, y: 1 },
+            Action::Type {
+                text: "hello".into(),
+            },
+            Action::Key {
+                keys: "ctrl+t".into(),
+            },
+            Action::Scroll {
+                x: 1,
+                y: 1,
+                dx: 0,
+                dy: 3,
+            },
+            Action::Launch {
+                name: "firefox".into(),
+            },
+        ] {
+            let err = e.execute(&a).unwrap_err();
+            assert!(err.to_string().contains("background mode"), "{a:?}: {err}");
+        }
+        assert!(m.calls().is_empty());
+        e.execute(&Action::PressControl { n: 1 }).unwrap();
+        e.execute(&Action::SetText {
+            n: 3,
+            text: "ann".into(),
+        })
+        .unwrap();
+        e.execute(&Action::OpenUrl {
+            url: "https://example.com".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            m.calls(),
+            vec![
+                Call::Press("ok".into()),
+                Call::SetText("to".into(), "ann".into()),
+                Call::OpenUrl("https://example.com".into())
+            ]
+        );
+        assert_eq!(
+            m.cursor_position().unwrap(),
+            Point::new(0, 0),
+            "the pointer never moved"
+        );
+        // Send still asks, even here.
+        assert!(e.execute(&Action::PressControl { n: 2 }).is_err());
+    }
+
+    #[test]
+    fn drive_mode_is_the_unchanged_default() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        assert_eq!(e.mode(), crate::config::InputMode::Drive);
+        e.execute(&Action::Type { text: "hi".into() }).unwrap();
+        assert_eq!(m.calls(), vec![Call::Type("hi".into())]);
+    }
+
     #[test]
     fn controls_are_listed_without_secrets_and_pressed_by_number() {
         let m = form();

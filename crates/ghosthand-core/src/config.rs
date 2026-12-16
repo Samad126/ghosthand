@@ -97,6 +97,50 @@ impl ProviderConfig {
     }
 }
 
+/// How much Ghosthand is allowed to do with your machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    /// Uses the real mouse and keyboard, like a person (the default).
+    #[default]
+    #[serde(alias = "drive")]
+    Drive,
+    /// Plans and shows where it would act (the AI cursor moves there), but sends no input.
+    #[serde(alias = "dry-run", alias = "dryrun")]
+    DryRun,
+    /// Explains and points (circles, labels), and never acts.
+    Guide,
+    /// Acts only through accessibility controls (press / set text): the pointer never moves and
+    /// nothing is typed into whatever has focus.
+    Background,
+}
+
+impl std::str::FromStr for InputMode {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().replace('_', "-").as_str() {
+            "drive" => Ok(Self::Drive),
+            "dry-run" | "dryrun" | "dry" => Ok(Self::DryRun),
+            "guide" => Ok(Self::Guide),
+            "background" => Ok(Self::Background),
+            other => Err(Error::Config(format!(
+                "unknown mode '{other}' (drive, dry-run, guide, background)"
+            ))),
+        }
+    }
+}
+
+impl InputMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Drive => "drive",
+            Self::DryRun => "dry-run",
+            Self::Guide => "guide",
+            Self::Background => "background",
+        }
+    }
+}
+
 /// Mirrors Skydive's Default / Fastest tiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,6 +227,8 @@ pub struct AgentConfig {
     pub latency_log: bool,
     /// Where latency logs go (default: `$XDG_STATE_HOME/ghosthand/runs`).
     pub latency_log_dir: Option<String>,
+    /// drive | dry-run | guide | background (see the README).
+    pub mode: InputMode,
 }
 
 impl Default for AgentConfig {
@@ -207,6 +253,7 @@ impl Default for AgentConfig {
             a11y_max_controls: 120,
             latency_log: false,
             latency_log_dir: None,
+            mode: InputMode::Drive,
         }
     }
 }
@@ -495,6 +542,28 @@ mod tests {
         assert!(!c.agent.grid);
         assert_eq!(c.agent.keep_images, 4);
         assert_eq!(c.agent.grid_step, 100);
+    }
+
+    #[test]
+    fn input_modes_parse_everywhere() {
+        for (s, m) in [
+            ("drive", InputMode::Drive),
+            ("dry-run", InputMode::DryRun),
+            ("dry_run", InputMode::DryRun),
+            ("Guide", InputMode::Guide),
+            ("background", InputMode::Background),
+        ] {
+            assert_eq!(s.parse::<InputMode>().unwrap(), m, "{s}");
+            assert_eq!(m.as_str().parse::<InputMode>().unwrap(), m);
+        }
+        assert!("sneaky".parse::<InputMode>().is_err());
+        assert_eq!(AgentConfig::default().mode, InputMode::Drive);
+        for s in ["dry-run", "dry_run"] {
+            let c = Config::from_toml(&format!("[agent]\nmode = \"{s}\"\n")).unwrap();
+            assert_eq!(c.agent.mode, InputMode::DryRun);
+        }
+        let json: InputMode = serde_json::from_str("\"guide\"").unwrap();
+        assert_eq!(json, InputMode::Guide);
     }
 
     #[test]

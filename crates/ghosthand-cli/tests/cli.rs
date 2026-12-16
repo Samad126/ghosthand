@@ -538,6 +538,33 @@ fn real_binary_against_nested_x_server() {
         String::from_utf8_lossy(&out.stdout).contains("\"x\": 10"),
         "agent's click should have moved the pointer"
     );
+
+    // Dry-run mode on a real display: the plan is reported and the real pointer stays put.
+    let dry = dir.path().join("dry.toml");
+    std::fs::write(&dry, "[agent]\nmode = \"dry_run\"\n").unwrap();
+    let (bx, by) = cursor(&on(&["act", "cursor"]));
+    let out = on(&[
+        "--config",
+        dry.to_str().unwrap(),
+        "act",
+        "click",
+        "400",
+        "300",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("dry-run"));
+    let (ax, ay) = cursor(&on(&["act", "cursor"]));
+    assert_eq!((ax, ay), (bx, by), "a dry run must not move the pointer");
+    // Guide mode refuses outright.
+    let guide = dir.path().join("guide.toml");
+    std::fs::write(&guide, "[agent]\nmode = \"guide\"\n").unwrap();
+    let out = on(&["--config", guide.to_str().unwrap(), "act", "type", "nope"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("guide mode"));
 }
 
 #[test]
@@ -681,5 +708,58 @@ fn a_run_with_the_latency_log_can_be_replayed() {
     assert!(
         !text.contains("\"hi\"") && !text.contains("text"),
         "arguments must not be logged: {text}"
+    );
+}
+
+#[test]
+fn modes_on_the_command_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = |mode: &str| {
+        let mut c = bin();
+        c.args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--speed",
+            "fastest",
+            "--mouse-speed",
+            "0",
+            "--mode",
+            mode,
+            "--mock-script",
+        ])
+        .arg(script(dir.path()))
+        .arg("click and type");
+        c.output().unwrap()
+    };
+    let out = base("dry-run");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("dry-run: would"), "{stdout}");
+    // Guide mode refuses the scripted click and type, and says why.
+    let out = base("guide");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("guide mode"), "{stdout}");
+    // A typo is an error, never "drive".
+    let out = base("dryrun-ish");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown mode"));
+    // `act` honours the configured mode as well.
+    let cfg = dir.path().join("c.toml");
+    std::fs::write(&cfg, "[agent]\nmode = \"dry_run\"\n").unwrap();
+    let out = bin()
+        .args(["--platform", "mock", "--config"])
+        .arg(&cfg)
+        .args(["act", "click", "5", "6"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("dry-run"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
     );
 }
