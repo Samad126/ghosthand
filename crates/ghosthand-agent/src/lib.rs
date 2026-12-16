@@ -34,8 +34,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// How many screenshots stay in the conversation.
-const KEEP_IMAGES: usize = 3;
 /// Cursor drift (pixels) between our actions that we treat as the human grabbing the mouse.
 const TAKEOVER_PX: i32 = 40;
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
@@ -302,18 +300,35 @@ impl Runner {
     async fn observe(&mut self, region: Option<Rect>) -> Result<(EncodedImage, bool, (u32, u32))> {
         let max_side = self.cfg.agent.max_image_side;
         let quality = self.cfg.agent.jpeg_quality;
+        let grid = self.cfg.agent.grid.then_some(self.cfg.agent.grid_step);
+        let emit_plain = self.emit_frames;
         if region.is_none() {
             self.update_view(false).await;
         }
         let region = region.or(Some(self.view).filter(|v| v.width > 0));
         let whole_view = region == Some(self.view);
-        let (img, shown, real) = self
+        // The grid labels are screenshot coordinates, so they only make sense on whole-view
+        // images (crops have their own origin). Change detection uses the plain frame.
+        let with_grid = grid.filter(|_| whole_view);
+        let (img, plain_img, shown, real) = self
             .blocking(move |ex| {
                 let frame = ex.capture(region)?;
                 let real = (frame.width, frame.height);
                 let shown = frame.downscale(max_side);
-                let img = shown.to_jpeg(quality)?;
-                Ok((img, shown, real))
+                let (img, plain_img) = match with_grid {
+                    Some(step) => {
+                        let mut g = shown.clone();
+                        g.draw_grid(step);
+                        let plain = if emit_plain {
+                            Some(shown.to_jpeg(quality)?)
+                        } else {
+                            None
+                        };
+                        (g.to_jpeg(quality)?, plain)
+                    }
+                    None => (shown.to_jpeg(quality)?, None),
+                };
+                Ok((img, plain_img, shown, real))
             })
             .await?;
         let mut changed = true;
@@ -327,7 +342,7 @@ impl Runner {
         }
         if self.emit_frames {
             self.shared.emit(Event::Frame {
-                image: img.clone(),
+                image: plain_img.unwrap_or_else(|| img.clone()),
                 view: whole_view.then_some(self.view),
             });
         }
@@ -572,7 +587,13 @@ impl Runner {
     async fn run_inner(&mut self) -> Result<Outcome> {
         self.update_view(true).await;
         let (img, _, real) = self.observe(None).await?;
-        let note = self.monitor_note();
+        let mut note = self.monitor_note();
+        if self.cfg.agent.grid {
+            note.push_str(&format!(
+                " A faint grid is drawn on screenshots, a line every {} pixels, labelled with its coordinate (x across the top, y down the left); use it to place clicks precisely.",
+                self.cfg.agent.grid_step
+            ));
+        }
         let mut history: Vec<Message> = vec![Message {
             role: ghosthand_core::model::Role::User,
             content: vec![
@@ -609,7 +630,7 @@ impl Runner {
                         .collect(),
                 );
             }
-            prune_images(&mut history, KEEP_IMAGES);
+            prune_images(&mut history, self.cfg.agent.keep_images.max(1));
             self.status("Thinking…");
 
             let req = ModelRequest {
@@ -794,7 +815,8 @@ impl Runner {
             let mut user_blocks = results;
             if had_calls && !fresh_screenshot {
                 let ex = self.executor.clone();
-                let _ = tokio::task::spawn_blocking(move || ex.settle()).await;
+                let max = self.cfg.agent.settle_max_ms;
+                let _ = tokio::task::spawn_blocking(move || ex.settle_adaptive(max)).await;
                 if self.executor.stop_flag().load(Ordering::SeqCst) {
                     return Ok(Outcome::Stopped("stopped".into()));
                 }

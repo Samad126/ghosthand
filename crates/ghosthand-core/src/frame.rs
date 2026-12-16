@@ -14,6 +14,20 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// 3x5 bitmaps of the digits 0-9 (one row per byte, bit 2 = left column).
+const DIGITS: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111],
+    [0b010, 0b110, 0b010, 0b010, 0b111],
+    [0b111, 0b001, 0b111, 0b100, 0b111],
+    [0b111, 0b001, 0b111, 0b001, 0b111],
+    [0b101, 0b101, 0b111, 0b001, 0b001],
+    [0b111, 0b100, 0b111, 0b001, 0b111],
+    [0b111, 0b100, 0b111, 0b101, 0b111],
+    [0b111, 0b001, 0b001, 0b001, 0b001],
+    [0b111, 0b101, 0b111, 0b101, 0b111],
+    [0b111, 0b101, 0b111, 0b001, 0b111],
+];
+
 /// An encoded image ready to send over the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncodedImage {
@@ -143,6 +157,83 @@ impl Frame {
         }
     }
 
+    /// Blend `rgb` over one pixel with `alpha` (0-255); out-of-range coordinates are ignored.
+    fn blend(&mut self, x: i64, y: i64, rgb: [u8; 3], alpha: u32) {
+        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
+            return;
+        }
+        let i = ((y as u32 * self.width + x as u32) * 4) as usize;
+        for (c, v) in rgb.iter().enumerate() {
+            let old = self.rgba[i + c] as u32;
+            self.rgba[i + c] = ((old * (255 - alpha) + *v as u32 * alpha) / 255) as u8;
+        }
+        self.rgba[i + 3] = 255;
+    }
+
+    /// Draw a faint coordinate grid: a line every `step` pixels, each labelled with its
+    /// coordinate (x along the top, y down the left), so a model can read positions off the
+    /// picture. `step == 0` or a frame too small for a label does nothing.
+    pub fn draw_grid(&mut self, step: u32) {
+        if step < 20 {
+            return;
+        }
+        const LINE: [u8; 3] = [255, 0, 90];
+        let mut v = step;
+        while v < self.width {
+            for y in 0..self.height as i64 {
+                self.blend(v as i64, y, LINE, 70);
+            }
+            v += step;
+        }
+        let mut h = step;
+        while h < self.height {
+            for x in 0..self.width as i64 {
+                self.blend(x, h as i64, LINE, 70);
+            }
+            h += step;
+        }
+        let mut v = step;
+        while v < self.width {
+            self.draw_label(v as i64 + 2, 1, v);
+            v += step;
+        }
+        let mut h = step;
+        while h < self.height {
+            self.draw_label(1, h as i64 + 2, h);
+            h += step;
+        }
+    }
+
+    /// Number label (white digits on a dim box), 6x10 pixels per digit.
+    fn draw_label(&mut self, x: i64, y: i64, n: u32) {
+        let text = n.to_string();
+        let w = text.len() as i64 * 7 + 1;
+        for by in 0..12 {
+            for bx in 0..w + 1 {
+                self.blend(x - 1 + bx, y - 1 + by, [0, 0, 0], 170);
+            }
+        }
+        for (i, ch) in text.bytes().enumerate() {
+            let glyph = DIGITS[(ch - b'0') as usize];
+            for (row, bits) in glyph.iter().enumerate() {
+                for col in 0..3 {
+                    if bits & (0b100 >> col) != 0 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                self.blend(
+                                    x + i as i64 * 7 + col as i64 * 2 + dx,
+                                    y + row as i64 * 2 + dy,
+                                    [255, 255, 255],
+                                    255,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Cheap perceptual change metric in [0,1] against another frame of the same size
     /// (sampled; used to skip near-identical frames).
     pub fn diff_ratio(&self, other: &Frame) -> f32 {
@@ -243,6 +334,35 @@ mod tests {
         assert!(a.diff_ratio(&w) > 0.9);
         let c = a.crop(Rect::new(5, 5, 100, 100)).unwrap();
         assert_eq!((c.width, c.height), (15, 15));
+    }
+
+    #[test]
+    fn grid_draws_lines_and_labels_only_where_expected() {
+        let base = Frame::solid(300, 200, [255, 255, 255, 255]);
+        let mut g = base.clone();
+        g.draw_grid(100);
+        // A line pixel away from labels is tinted; a pixel between lines is untouched.
+        assert_ne!(g.pixel(100, 150), [255, 255, 255, 255]);
+        assert_ne!(g.pixel(250, 100), [255, 255, 255, 255]);
+        assert_eq!(g.pixel(150, 150), [255, 255, 255, 255]);
+        assert_eq!(g.pixel(50, 50), [255, 255, 255, 255]);
+        // The label box darkens the area right of the top of line x=100.
+        assert!(g.pixel(102, 2)[0] < 100);
+        // Same size, and a step of 0 (or tiny) is a no-op.
+        assert_eq!((g.width, g.height), (300, 200));
+        let mut n = base.clone();
+        n.draw_grid(0);
+        n.draw_grid(5);
+        assert_eq!(n, base);
+    }
+
+    #[test]
+    fn grid_does_not_defeat_change_detection() {
+        let mut a = Frame::solid(300, 200, [255, 255, 255, 255]);
+        let mut b = a.clone();
+        a.draw_grid(100);
+        b.draw_grid(100);
+        assert_eq!(a.diff_ratio(&b), 0.0);
     }
 
     #[test]
