@@ -1,0 +1,324 @@
+//! Configuration (`~/.config/ghosthand/config.toml`).
+
+use crate::error::{Error, Result};
+use crate::geometry::Rect;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    Anthropic,
+    /// Any OpenAI chat-completions compatible endpoint (OpenAI, OpenRouter, vLLM,
+    /// llama.cpp server, Ollama, ...).
+    Openai,
+    Gemini,
+    /// Deterministic scripted backend for tests and demos.
+    Mock,
+}
+
+impl std::str::FromStr for ProviderKind {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "anthropic" | "claude" => Ok(Self::Anthropic),
+            "openai" | "openai-compatible" => Ok(Self::Openai),
+            "gemini" | "google" => Ok(Self::Gemini),
+            "mock" => Ok(Self::Mock),
+            other => Err(Error::Config(format!("unknown provider '{other}'"))),
+        }
+    }
+}
+
+impl ProviderKind {
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-sonnet-5-5",
+            Self::Openai => "gpt-4.1",
+            Self::Gemini => "gemini-2.5-flash",
+            Self::Mock => "mock",
+        }
+    }
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            Self::Anthropic => "https://api.anthropic.com",
+            Self::Openai => "https://api.openai.com/v1",
+            Self::Gemini => "https://generativelanguage.googleapis.com",
+            Self::Mock => "",
+        }
+    }
+    pub fn default_key_env(self) -> &'static str {
+        match self {
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Openai => "OPENAI_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+            Self::Mock => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    pub kind: ProviderKind,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    /// Name of the environment variable holding the API key.
+    pub api_key_env: Option<String>,
+    /// Literal key (prefer the env var; never serialized back out).
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+}
+
+impl ProviderConfig {
+    pub fn model(&self) -> String {
+        self.model
+            .clone()
+            .unwrap_or_else(|| self.kind.default_model().to_string())
+    }
+    pub fn base_url(&self) -> String {
+        self.base_url
+            .clone()
+            .unwrap_or_else(|| self.kind.default_base_url().to_string())
+    }
+    pub fn resolve_api_key(&self) -> Option<String> {
+        if let Some(k) = &self.api_key {
+            return Some(k.clone());
+        }
+        let env = self
+            .api_key_env
+            .clone()
+            .unwrap_or_else(|| self.kind.default_key_env().to_string());
+        if env.is_empty() {
+            return None;
+        }
+        std::env::var(env).ok().filter(|v| !v.is_empty())
+    }
+}
+
+/// Mirrors Skydive's Default / Fastest tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedProfile {
+    Careful,
+    #[default]
+    Default,
+    Fastest,
+}
+
+impl std::str::FromStr for SpeedProfile {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "careful" => Ok(Self::Careful),
+            "default" => Ok(Self::Default),
+            "fastest" => Ok(Self::Fastest),
+            other => Err(Error::Config(format!("unknown speed profile '{other}'"))),
+        }
+    }
+}
+
+impl SpeedProfile {
+    /// Hard cap on clicks per minute (Fastest matches Skydive's ~300).
+    pub fn max_clicks_per_minute(self) -> u32 {
+        match self {
+            Self::Careful => 60,
+            Self::Default => 150,
+            Self::Fastest => 300,
+        }
+    }
+    /// Duration of a mouse travel animation at mouse_speed 1.0.
+    pub fn mouse_travel_ms(self) -> u64 {
+        match self {
+            Self::Careful => 300,
+            Self::Default => 120,
+            Self::Fastest => 0,
+        }
+    }
+    /// Pause after each action to let the UI settle.
+    pub fn settle_ms(self) -> u64 {
+        match self {
+            Self::Careful => 400,
+            Self::Default => 150,
+            Self::Fastest => 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentConfig {
+    pub speed: SpeedProfile,
+    /// Multiplier on mouse travel speed (2.0 = twice as fast, 0 = teleport).
+    pub mouse_speed: f32,
+    pub max_steps: u32,
+    /// Frame sampling rate for live mode.
+    pub fps: f32,
+    /// Longest side of frames sent to the model.
+    pub max_image_side: u32,
+    pub jpeg_quality: u8,
+    pub show_overlay: bool,
+    /// Begin acting on partial transcripts while the user is still talking.
+    pub start_while_speaking: bool,
+    pub system_prompt: Option<String>,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            speed: SpeedProfile::Default,
+            mouse_speed: 1.0,
+            max_steps: 60,
+            fps: 2.0,
+            max_image_side: 1280,
+            jpeg_quality: 70,
+            show_overlay: true,
+            start_while_speaking: false,
+            system_prompt: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SafetyConfig {
+    /// Regions blacked out of every frame before it leaves the machine.
+    pub blackout_regions: Vec<Rect>,
+    /// Case-insensitive substrings; while a matching window is active, input is refused
+    /// and the window's area is blacked out of captures.
+    pub blocked_window_titles: Vec<String>,
+    pub allowed_url_schemes: Vec<String>,
+    /// Key chords that are always refused.
+    pub denied_key_combos: Vec<String>,
+    /// Ask for confirmation before risky actions (typing shell-looking commands, etc.).
+    pub confirm_risky: bool,
+    /// Extra cap on clicks per minute (the speed profile's cap always applies too).
+    pub max_clicks_per_minute: Option<u32>,
+    /// Abort when the human moves the mouse during a run.
+    pub abort_on_user_input: bool,
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self {
+            blackout_regions: vec![],
+            blocked_window_titles: vec![],
+            allowed_url_schemes: vec!["http".into(), "https".into()],
+            denied_key_combos: vec![
+                "ctrl+alt+delete".into(),
+                "ctrl+alt+backspace".into(),
+                "ctrl+alt+f1".into(),
+                "ctrl+alt+f2".into(),
+                "ctrl+alt+f3".into(),
+                "ctrl+alt+f4".into(),
+                "ctrl+alt+f5".into(),
+                "ctrl+alt+f6".into(),
+                "ctrl+alt+f7".into(),
+            ],
+            confirm_risky: true,
+            max_clicks_per_minute: None,
+            abort_on_user_input: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub bind: String,
+    /// Bearer token required by the API. If unset the server generates one at start-up
+    /// (and refuses non-loopback binds without one).
+    pub token: Option<String>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:7777".into(),
+            token: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub provider: ProviderConfig,
+    pub agent: AgentConfig,
+    pub safety: SafetyConfig,
+    pub server: ServerConfig,
+}
+
+impl Config {
+    pub fn from_toml(s: &str) -> Result<Self> {
+        toml::from_str(s).map_err(|e| Error::Config(e.to_string()))
+    }
+
+    pub fn to_toml(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))
+    }
+
+    pub fn default_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join("ghosthand").join("config.toml"))
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::from_toml(&std::fs::read_to_string(path)?)
+    }
+
+    /// Load from `path` (or the default location); missing file => defaults.
+    pub fn load_or_default(path: Option<&Path>) -> Result<Self> {
+        let p = match path {
+            Some(p) => Some(p.to_path_buf()),
+            None => Self::default_path(),
+        };
+        match p {
+            Some(p) if p.exists() => Self::load(&p),
+            _ => Ok(Self::default()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_partial_toml() {
+        let c = Config::from_toml(
+            r#"
+            [provider]
+            kind = "openai"
+            base_url = "http://localhost:8080/v1"
+            [agent]
+            speed = "fastest"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.provider.kind, ProviderKind::Openai);
+        assert_eq!(c.agent.speed.max_clicks_per_minute(), 300);
+        assert_eq!(c.server.bind, "127.0.0.1:7777");
+    }
+
+    #[test]
+    fn roundtrips_and_hides_key() {
+        let mut c = Config::default();
+        c.provider.api_key = Some("sk-secret".into());
+        let t = c.to_toml().unwrap();
+        assert!(!t.contains("sk-secret"));
+        assert!(Config::from_toml(&t).is_ok());
+    }
+
+    #[test]
+    fn provider_from_str() {
+        assert_eq!(
+            "claude".parse::<ProviderKind>().unwrap(),
+            ProviderKind::Anthropic
+        );
+        assert!("nope".parse::<ProviderKind>().is_err());
+    }
+}

@@ -1,0 +1,374 @@
+//! Turns [`Action`]s into platform calls, applying safety policy, pacing and redaction.
+
+use crate::action::{Action, ActionOutcome, MouseButton};
+use crate::config::SpeedProfile;
+use crate::error::{Error, Result};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::overlay::{Overlay, OverlayItem};
+use crate::platform::Platform;
+use crate::safety::{SafetyPolicy, Verdict};
+use serde_json::json;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Decides what to do when the policy asks for confirmation.
+pub trait Confirmer: Send + Sync {
+    fn confirm(&self, action: &Action, reason: &str) -> bool;
+}
+
+/// Refuses everything that needs confirmation (safe default for headless use).
+pub struct DenyUnconfirmed;
+impl Confirmer for DenyUnconfirmed {
+    fn confirm(&self, _a: &Action, _r: &str) -> bool {
+        false
+    }
+}
+
+/// Approves everything (explicit opt-out; used by `--yes`).
+pub struct AutoConfirm;
+impl Confirmer for AutoConfirm {
+    fn confirm(&self, _a: &Action, _r: &str) -> bool {
+        true
+    }
+}
+
+pub struct Executor {
+    platform: Arc<dyn Platform>,
+    overlay: Arc<dyn Overlay>,
+    policy: SafetyPolicy,
+    confirmer: Arc<dyn Confirmer>,
+    speed: SpeedProfile,
+    mouse_speed: f32,
+    stop: Arc<AtomicBool>,
+    click_times: Mutex<VecDeque<Instant>>,
+}
+
+impl Executor {
+    pub fn new(
+        platform: Arc<dyn Platform>,
+        overlay: Arc<dyn Overlay>,
+        policy: SafetyPolicy,
+    ) -> Self {
+        Self {
+            platform,
+            overlay,
+            policy,
+            confirmer: Arc::new(DenyUnconfirmed),
+            speed: SpeedProfile::Default,
+            mouse_speed: 1.0,
+            stop: Arc::new(AtomicBool::new(false)),
+            click_times: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    pub fn with_speed(mut self, speed: SpeedProfile, mouse_speed: f32) -> Self {
+        self.speed = speed;
+        self.mouse_speed = mouse_speed;
+        self
+    }
+
+    pub fn with_confirmer(mut self, c: Arc<dyn Confirmer>) -> Self {
+        self.confirmer = c;
+        self
+    }
+
+    pub fn with_stop_flag(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = stop;
+        self
+    }
+
+    pub fn platform(&self) -> &Arc<dyn Platform> {
+        &self.platform
+    }
+
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
+    pub fn policy(&self) -> &SafetyPolicy {
+        &self.policy
+    }
+
+    pub fn speed(&self) -> SpeedProfile {
+        self.speed
+    }
+
+    fn check_stop(&self) -> Result<()> {
+        if self.stop.load(Ordering::SeqCst) {
+            Err(Error::Stopped)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sleep in small slices so a stop request is honoured quickly.
+    fn sleep(&self, d: Duration) -> Result<()> {
+        let end = Instant::now() + d;
+        loop {
+            self.check_stop()?;
+            let now = Instant::now();
+            if now >= end {
+                return Ok(());
+            }
+            std::thread::sleep((end - now).min(Duration::from_millis(20)));
+        }
+    }
+
+    /// Effective minimum interval between clicks.
+    fn click_interval(&self) -> Duration {
+        let cap = self
+            .policy
+            .config()
+            .max_clicks_per_minute
+            .map_or(self.speed.max_clicks_per_minute(), |c| {
+                c.min(self.speed.max_clicks_per_minute())
+            })
+            .max(1);
+        Duration::from_micros(60_000_000 / cap as u64)
+    }
+
+    fn pace_click(&self) -> Result<()> {
+        let interval = self.click_interval();
+        let wait = {
+            let mut t = self.click_times.lock().unwrap();
+            let now = Instant::now();
+            while t.len() > 64 {
+                t.pop_front();
+            }
+            let next_ok = t.back().map_or(now, |last| *last + interval);
+            let at = next_ok.max(now);
+            t.push_back(at);
+            at - now
+        };
+        if wait > Duration::ZERO {
+            self.sleep(wait)?;
+        }
+        Ok(())
+    }
+
+    /// Capture the screen with blackout regions and blocked windows redacted.
+    pub fn capture(&self, region: Option<Rect>) -> Result<Frame> {
+        let mut frame = self.platform.capture(region)?;
+        let origin = region.map_or((0, 0), |r| (r.x.max(0), r.y.max(0)));
+        let mut hidden: Vec<Rect> = self.policy.config().blackout_regions.clone();
+        if !self.policy.config().blocked_window_titles.is_empty() {
+            if let Ok(wins) = self.platform.list_windows() {
+                hidden.extend(
+                    wins.iter()
+                        .filter(|w| self.policy.is_blocked_window(w))
+                        .map(|w| w.rect),
+                );
+            }
+        }
+        if !hidden.is_empty() {
+            frame.redact(&hidden, origin);
+        }
+        Ok(frame)
+    }
+
+    fn move_smooth(&self, to: Point) -> Result<()> {
+        let ms = if self.mouse_speed <= 0.0 {
+            0
+        } else {
+            (self.speed.mouse_travel_ms() as f32 / self.mouse_speed) as u64
+        };
+        if ms < 8 {
+            return self.platform.mouse_move(to);
+        }
+        let from = self.platform.cursor_position().unwrap_or(to);
+        let steps = (ms / 8).clamp(2, 60);
+        for i in 1..=steps {
+            self.check_stop()?;
+            let t = i as f64 / steps as f64;
+            let e = t * t * (3.0 - 2.0 * t); // smoothstep
+            let x = from.x as f64 + (to.x - from.x) as f64 * e;
+            let y = from.y as f64 + (to.y - from.y) as f64 * e;
+            self.platform
+                .mouse_move(Point::new(x.round() as i32, y.round() as i32))?;
+            if i < steps {
+                std::thread::sleep(Duration::from_millis(ms / steps));
+            }
+        }
+        Ok(())
+    }
+
+    fn press_chord(&self, chord: &str) -> Result<()> {
+        let chord = chord.trim();
+        // A trailing '+' means the literal plus key ("ctrl++" or just "+").
+        let (mod_part, key) = if chord == "+" {
+            ("", "plus")
+        } else if let Some(head) = chord.strip_suffix("++") {
+            (head, "plus")
+        } else if let Some((head, last)) = chord.rsplit_once('+') {
+            (head, last.trim())
+        } else {
+            ("", chord)
+        };
+        if key.is_empty() {
+            return Err(Error::InvalidAction("empty key".into()));
+        }
+        let mods: Vec<&str> = mod_part
+            .split('+')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        let mut pressed = vec![];
+        let res = (|| {
+            for m in &mods {
+                self.platform.key(m, true)?;
+                pressed.push(*m);
+            }
+            self.platform.key(key, true)?;
+            self.platform.key(key, false)
+        })();
+        for m in pressed.iter().rev() {
+            let _ = self.platform.key(m, false);
+        }
+        res
+    }
+
+    fn deny_if_blocked_window(&self) -> Result<()> {
+        if self.policy.config().blocked_window_titles.is_empty() {
+            return Ok(());
+        }
+        if let Ok(Some(w)) = self.platform.active_window() {
+            if self.policy.is_blocked_window(&w) {
+                return Err(Error::Denied(format!(
+                    "active window '{}' is blocked",
+                    w.title
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute one action. Safety denials and platform failures are returned as `Err`;
+    /// a model-recoverable problem should be turned into an error outcome by the caller.
+    pub fn execute(&self, action: &Action) -> Result<ActionOutcome> {
+        self.check_stop()?;
+        match self.policy.check(action) {
+            Verdict::Allow => {}
+            Verdict::Deny(r) => return Err(Error::Denied(r)),
+            Verdict::Confirm(r) => {
+                if !self.confirmer.confirm(action, &r) {
+                    return Err(Error::Denied(format!("not confirmed: {r}")));
+                }
+            }
+        }
+        if action.is_mutating() {
+            self.deny_if_blocked_window()?;
+        }
+        if action.is_click() {
+            self.pace_click()?;
+        }
+
+        match action {
+            Action::MouseMove { x, y } => {
+                self.move_smooth(Point::new(*x, *y))?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Click {
+                x,
+                y,
+                button,
+                count,
+            } => {
+                let at = Point::new(*x, *y);
+                let _ = self.overlay.draw(OverlayItem::Highlight {
+                    at,
+                    color: crate::overlay::Color::ACCENT,
+                });
+                self.move_smooth(at)?;
+                for i in 0..(*count).clamp(1, 3) {
+                    if i > 0 {
+                        self.sleep(Duration::from_millis(40))?;
+                    }
+                    self.platform.mouse_button(*button, true)?;
+                    self.platform.mouse_button(*button, false)?;
+                }
+                Ok(ActionOutcome::ok())
+            }
+            Action::Drag {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+            } => {
+                self.move_smooth(Point::new(*from_x, *from_y))?;
+                self.platform.mouse_button(MouseButton::Left, true)?;
+                let res = self
+                    .sleep(Duration::from_millis(30))
+                    .and_then(|_| self.move_smooth(Point::new(*to_x, *to_y)));
+                self.platform.mouse_button(MouseButton::Left, false)?;
+                res?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Scroll { x, y, dx, dy } => {
+                self.move_smooth(Point::new(*x, *y))?;
+                self.platform.scroll(*dx, *dy)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Type { text } => {
+                self.platform.type_text(text)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Key { keys } => {
+                self.press_chord(keys)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Wait { ms } => {
+                self.sleep(Duration::from_millis((*ms).min(10_000)))?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Screenshot { region } => {
+                let frame = self.capture(*region)?;
+                let img = frame.to_jpeg(80)?;
+                Ok(
+                    ActionOutcome::msg(format!("{}x{} screenshot", frame.width, frame.height))
+                        .with_image(img),
+                )
+            }
+            Action::CursorPosition => {
+                let p = self.platform.cursor_position()?;
+                Ok(ActionOutcome::ok().with_data(json!({"x": p.x, "y": p.y})))
+            }
+            Action::ListWindows => {
+                let w = self.platform.list_windows()?;
+                Ok(ActionOutcome::ok().with_data(serde_json::to_value(w)?))
+            }
+            Action::FocusWindow { id } => {
+                self.platform.focus_window(*id)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::ClipboardGet => {
+                let t = self.platform.clipboard_get()?;
+                Ok(ActionOutcome::ok().with_data(json!({"text": t})))
+            }
+            Action::ClipboardSet { text } => {
+                self.platform.clipboard_set(text)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::OpenUrl { url } => {
+                self.platform.open_url(url)?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Annotate { item } => {
+                let id = self.overlay.draw(item.clone())?;
+                Ok(ActionOutcome::ok().with_data(json!({"id": id})))
+            }
+            Action::ClearOverlay => {
+                self.overlay.clear()?;
+                Ok(ActionOutcome::ok())
+            }
+            Action::Done { summary } => Ok(ActionOutcome::msg(summary.clone())),
+        }
+    }
+
+    /// Settle pause after an action, per speed profile.
+    pub fn settle(&self) -> Result<()> {
+        self.sleep(Duration::from_millis(self.speed.settle_ms()))
+    }
+}

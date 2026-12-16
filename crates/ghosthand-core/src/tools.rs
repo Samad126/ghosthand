@@ -1,0 +1,200 @@
+//! The tool schema every model provider is given, and the parser that turns a
+//! tool call back into an [`Action`].
+
+use crate::action::Action;
+use crate::error::{Error, Result};
+use crate::model::ToolSpec;
+use serde_json::{json, Value};
+
+fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
+    ToolSpec {
+        name: name.into(),
+        description: description.into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        }),
+    }
+}
+
+/// Tools exposed to the model. Coordinates are in the pixel space of the screenshot
+/// the model was shown (the agent rescales them to the real screen).
+pub fn action_tools() -> Vec<ToolSpec> {
+    let xy = json!({
+        "x": {"type": "integer", "description": "X pixel coordinate"},
+        "y": {"type": "integer", "description": "Y pixel coordinate"},
+    });
+    vec![
+        spec(
+            "click",
+            "Click at a screen position. Use count 2 for a double click.",
+            json!({
+                "x": xy["x"], "y": xy["y"],
+                "button": {"type": "string", "enum": ["left", "right", "middle"]},
+                "count": {"type": "integer", "minimum": 1, "maximum": 3},
+            }),
+            &["x", "y"],
+        ),
+        spec(
+            "mouse_move",
+            "Move the pointer without clicking.",
+            xy.clone(),
+            &["x", "y"],
+        ),
+        spec(
+            "drag",
+            "Press at the start point, move, and release at the end point.",
+            json!({
+                "from_x": {"type": "integer"}, "from_y": {"type": "integer"},
+                "to_x": {"type": "integer"}, "to_y": {"type": "integer"},
+            }),
+            &["from_x", "from_y", "to_x", "to_y"],
+        ),
+        spec(
+            "scroll",
+            "Scroll at a position. Positive dy scrolls down, positive dx right (wheel notches).",
+            json!({
+                "x": xy["x"], "y": xy["y"],
+                "dx": {"type": "integer"}, "dy": {"type": "integer"},
+            }),
+            &["x", "y"],
+        ),
+        spec(
+            "type",
+            "Type literal text into the focused element.",
+            json!({"text": {"type": "string"}}),
+            &["text"],
+        ),
+        spec(
+            "key",
+            "Press a key or chord such as Return, Escape, ctrl+c, alt+Tab.",
+            json!({"keys": {"type": "string"}}),
+            &["keys"],
+        ),
+        spec(
+            "wait",
+            "Wait for the UI to update (milliseconds, max 10000).",
+            json!({"ms": {"type": "integer", "minimum": 0, "maximum": 10000}}),
+            &["ms"],
+        ),
+        spec(
+            "screenshot",
+            "Take a fresh screenshot, optionally of a region (screenshot pixel coordinates).",
+            json!({"region": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"}, "y": {"type": "integer"},
+                    "width": {"type": "integer"}, "height": {"type": "integer"},
+                },
+                "required": ["x", "y", "width", "height"],
+            }}),
+            &[],
+        ),
+        spec(
+            "cursor_position",
+            "Get the current pointer position.",
+            json!({}),
+            &[],
+        ),
+        spec(
+            "list_windows",
+            "List open windows with ids, titles and geometry.",
+            json!({}),
+            &[],
+        ),
+        spec(
+            "focus_window",
+            "Bring a window to the front by id.",
+            json!({"id": {"type": "integer"}}),
+            &["id"],
+        ),
+        spec("clipboard_get", "Read the clipboard text.", json!({}), &[]),
+        spec(
+            "clipboard_set",
+            "Replace the clipboard text.",
+            json!({"text": {"type": "string"}}),
+            &["text"],
+        ),
+        spec(
+            "open_url",
+            "Open an http(s) URL in the default browser.",
+            json!({"url": {"type": "string"}}),
+            &["url"],
+        ),
+        spec(
+            "done",
+            "Call when the user's task is complete (or impossible), with a short summary.",
+            json!({"summary": {"type": "string"}}),
+            &["summary"],
+        ),
+    ]
+}
+
+/// Parse a model tool call into an [`Action`].
+pub fn parse_tool_call(name: &str, input: &Value) -> Result<Action> {
+    let mut obj = match input {
+        Value::Object(m) => m.clone(),
+        Value::Null => serde_json::Map::new(),
+        _ => {
+            return Err(Error::InvalidAction(format!(
+                "tool '{name}' input must be an object"
+            )))
+        }
+    };
+    obj.insert("type".into(), Value::String(name.to_string()));
+    let action: Action = serde_json::from_value(Value::Object(obj))
+        .map_err(|e| Error::InvalidAction(format!("bad arguments for '{name}': {e}")))?;
+    // Models must not draw directly through the tool surface; keep it to the list above.
+    if !action_tools().iter().any(|t| t.name == name) {
+        return Err(Error::InvalidAction(format!("unknown tool '{name}'")));
+    }
+    Ok(action)
+}
+
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Ghosthand, an agent that operates the user's computer by looking at screenshots \
+and calling tools. Work fast: prefer keyboard shortcuts and chain several tool calls per turn when the \
+outcome is predictable. After actions that change the screen you will receive a fresh screenshot. \
+Coordinates are pixels in the screenshot you were shown. Never enter passwords or secrets you were not \
+given. If the user interrupts or redirects you, follow the newest instruction. Call `done` with a short \
+summary when finished or if the task cannot be completed.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_parses_minimal_args() {
+        let cases = [
+            ("click", json!({"x":1,"y":2})),
+            ("mouse_move", json!({"x":1,"y":2})),
+            ("drag", json!({"from_x":1,"from_y":2,"to_x":3,"to_y":4})),
+            ("scroll", json!({"x":1,"y":2,"dy":3})),
+            ("type", json!({"text":"hi"})),
+            ("key", json!({"keys":"Return"})),
+            ("wait", json!({"ms":10})),
+            ("screenshot", json!({})),
+            ("cursor_position", json!({})),
+            ("list_windows", json!({})),
+            ("focus_window", json!({"id":5})),
+            ("clipboard_get", json!({})),
+            ("clipboard_set", json!({"text":"x"})),
+            ("open_url", json!({"url":"https://x.y"})),
+            ("done", json!({"summary":"ok"})),
+        ];
+        let names: Vec<_> = action_tools().into_iter().map(|t| t.name).collect();
+        for (n, args) in cases {
+            assert!(names.contains(&n.to_string()), "{n} missing from schema");
+            let a = parse_tool_call(n, &args).unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert_eq!(a.name(), n);
+        }
+        assert_eq!(names.len(), 15);
+    }
+
+    #[test]
+    fn rejects_unknown_and_bad() {
+        assert!(parse_tool_call("annotate", &json!({})).is_err());
+        assert!(parse_tool_call("click", &json!({"x":"a"})).is_err());
+        assert!(parse_tool_call("nope", &json!({})).is_err());
+    }
+}

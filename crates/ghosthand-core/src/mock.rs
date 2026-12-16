@@ -1,0 +1,284 @@
+//! In-memory [`Platform`] for tests, demos and CI. Records every call.
+
+use crate::action::MouseButton;
+use crate::error::{Error, Result};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect, ScreenInfo};
+use crate::platform::{Platform, WindowInfo};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Call {
+    Move(Point),
+    Button(MouseButton, bool),
+    Scroll(i32, i32),
+    Key(String, bool),
+    Type(String),
+    Focus(u64),
+    OpenUrl(String),
+}
+
+pub struct MockPlatform {
+    size: (u32, u32),
+    state: Mutex<State>,
+}
+
+struct State {
+    cursor: Point,
+    calls: Vec<Call>,
+    windows: Vec<WindowInfo>,
+    clipboard: String,
+    frame: Frame,
+}
+
+impl MockPlatform {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            size: (width, height),
+            state: Mutex::new(State {
+                cursor: Point::new(0, 0),
+                calls: vec![],
+                windows: vec![],
+                clipboard: String::new(),
+                frame: Frame::solid(width, height, [255, 255, 255, 255]),
+            }),
+        }
+    }
+
+    pub fn set_windows(&self, w: Vec<WindowInfo>) {
+        self.state.lock().unwrap().windows = w;
+    }
+
+    pub fn set_frame(&self, f: Frame) {
+        self.state.lock().unwrap().frame = f;
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    fn rec(&self, c: Call) {
+        self.state.lock().unwrap().calls.push(c);
+    }
+}
+
+impl Platform for MockPlatform {
+    fn name(&self) -> &str {
+        "mock"
+    }
+    fn screen_info(&self) -> Result<ScreenInfo> {
+        Ok(ScreenInfo {
+            width: self.size.0,
+            height: self.size.1,
+        })
+    }
+    fn capture(&self, region: Option<Rect>) -> Result<Frame> {
+        let f = self.state.lock().unwrap().frame.clone();
+        match region {
+            Some(r) => f.crop(r),
+            None => Ok(f),
+        }
+    }
+    fn cursor_position(&self) -> Result<Point> {
+        Ok(self.state.lock().unwrap().cursor)
+    }
+    fn mouse_move(&self, to: Point) -> Result<()> {
+        self.state.lock().unwrap().cursor = to;
+        self.rec(Call::Move(to));
+        Ok(())
+    }
+    fn mouse_button(&self, b: MouseButton, down: bool) -> Result<()> {
+        self.rec(Call::Button(b, down));
+        Ok(())
+    }
+    fn scroll(&self, dx: i32, dy: i32) -> Result<()> {
+        self.rec(Call::Scroll(dx, dy));
+        Ok(())
+    }
+    fn key(&self, key: &str, down: bool) -> Result<()> {
+        self.rec(Call::Key(key.to_string(), down));
+        Ok(())
+    }
+    fn type_text(&self, text: &str) -> Result<()> {
+        self.rec(Call::Type(text.to_string()));
+        Ok(())
+    }
+    fn list_windows(&self) -> Result<Vec<WindowInfo>> {
+        Ok(self.state.lock().unwrap().windows.clone())
+    }
+    fn active_window(&self) -> Result<Option<WindowInfo>> {
+        Ok(self
+            .state
+            .lock()
+            .unwrap()
+            .windows
+            .iter()
+            .find(|w| w.active)
+            .cloned())
+    }
+    fn focus_window(&self, id: u64) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        if !s.windows.iter().any(|w| w.id == id) {
+            return Err(Error::platform(format!("no window {id}")));
+        }
+        for w in s.windows.iter_mut() {
+            w.active = w.id == id;
+        }
+        s.calls.push(Call::Focus(id));
+        Ok(())
+    }
+    fn clipboard_get(&self) -> Result<String> {
+        Ok(self.state.lock().unwrap().clipboard.clone())
+    }
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        self.state.lock().unwrap().clipboard = text.to_string();
+        Ok(())
+    }
+    fn open_url(&self, url: &str) -> Result<()> {
+        self.rec(Call::OpenUrl(url.to_string()));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::Action;
+    use crate::config::{SafetyConfig, SpeedProfile};
+    use crate::executor::Executor;
+    use crate::overlay::NullOverlay;
+    use crate::safety::SafetyPolicy;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn exec(mock: Arc<MockPlatform>, cfg: SafetyConfig, speed: SpeedProfile) -> Executor {
+        Executor::new(mock, Arc::new(NullOverlay), SafetyPolicy::new(cfg)).with_speed(speed, 0.0)
+    }
+
+    #[test]
+    fn click_moves_then_presses() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let r = e
+            .execute(&Action::Click {
+                x: 10,
+                y: 20,
+                button: MouseButton::Right,
+                count: 2,
+            })
+            .unwrap();
+        assert!(r.ok);
+        let c = m.calls();
+        assert_eq!(c[0], Call::Move(Point::new(10, 20)));
+        assert_eq!(
+            c.iter()
+                .filter(|c| **c == Call::Button(MouseButton::Right, true))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn chord_presses_and_releases_in_order() {
+        let m = Arc::new(MockPlatform::new(10, 10));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        e.execute(&Action::Key {
+            keys: "ctrl+shift+t".into(),
+        })
+        .unwrap();
+        let k: Vec<_> = m.calls();
+        assert_eq!(
+            k,
+            vec![
+                Call::Key("ctrl".into(), true),
+                Call::Key("shift".into(), true),
+                Call::Key("t".into(), true),
+                Call::Key("t".into(), false),
+                Call::Key("shift".into(), false),
+                Call::Key("ctrl".into(), false),
+            ]
+        );
+        let m2 = Arc::new(MockPlatform::new(10, 10));
+        let e2 = exec(m2.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        e2.execute(&Action::Key {
+            keys: "ctrl++".into(),
+        })
+        .unwrap();
+        assert!(m2.calls().contains(&Call::Key("plus".into(), true)));
+    }
+
+    #[test]
+    fn denied_key_never_reaches_platform() {
+        let m = Arc::new(MockPlatform::new(10, 10));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        assert!(e
+            .execute(&Action::Key {
+                keys: "ctrl+alt+Delete".into()
+            })
+            .is_err());
+        assert!(m.calls().is_empty());
+    }
+
+    #[test]
+    fn blocked_window_stops_input_and_is_redacted() {
+        let m = Arc::new(MockPlatform::new(50, 50));
+        m.set_windows(vec![WindowInfo {
+            id: 1,
+            title: "Bank - Secret".into(),
+            class: "b".into(),
+            rect: Rect::new(10, 10, 10, 10),
+            active: true,
+        }]);
+        let cfg = SafetyConfig {
+            blocked_window_titles: vec!["secret".into()],
+            ..Default::default()
+        };
+        let e = exec(m.clone(), cfg, SpeedProfile::Fastest);
+        assert!(e.execute(&Action::Type { text: "x".into() }).is_err());
+        let f = e.capture(None).unwrap();
+        assert_eq!(f.pixel(12, 12), [0, 0, 0, 255]);
+        assert_eq!(f.pixel(0, 0), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn click_rate_is_capped() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let cfg = SafetyConfig {
+            max_clicks_per_minute: Some(600),
+            ..Default::default()
+        }; // 100ms apart
+        let e = exec(m, cfg, SpeedProfile::Fastest);
+        let t = Instant::now();
+        for _ in 0..4 {
+            e.execute(&Action::Click {
+                x: 1,
+                y: 1,
+                button: MouseButton::Left,
+                count: 1,
+            })
+            .unwrap();
+        }
+        // 3 gaps of >=100ms.
+        assert!(t.elapsed().as_millis() >= 290, "elapsed {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn stop_flag_aborts() {
+        let m = Arc::new(MockPlatform::new(10, 10));
+        let e = exec(m, SafetyConfig::default(), SpeedProfile::Fastest);
+        e.stop_flag().store(true, Ordering::SeqCst);
+        assert!(matches!(
+            e.execute(&Action::Wait { ms: 5000 }),
+            Err(Error::Stopped)
+        ));
+    }
+
+    #[test]
+    fn screenshot_returns_jpeg() {
+        let m = Arc::new(MockPlatform::new(16, 16));
+        let e = exec(m, SafetyConfig::default(), SpeedProfile::Fastest);
+        let o = e.execute(&Action::Screenshot { region: None }).unwrap();
+        assert_eq!(o.image.unwrap().mime, "image/jpeg");
+    }
+}
