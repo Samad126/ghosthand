@@ -463,6 +463,16 @@ impl Engine {
         let ctx = self.ctx.clone();
         let bar_overlay = self.overlay.lock().unwrap().clone();
         if let Some(o) = &bar_overlay {
+            // The "Stop listening" button in the bar. A weak reference: the overlay lives inside
+            // the engine and must not keep it alive.
+            let me = Arc::downgrade(self);
+            let repaint = self.ctx.clone();
+            o.on_stop_listening(move || {
+                if let Some(e) = me.upgrade() {
+                    e.stop_listening();
+                    repaint.request_repaint();
+                }
+            });
             o.set_listening(true);
         }
         self.rt.spawn(async move {

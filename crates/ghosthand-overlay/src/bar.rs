@@ -39,6 +39,17 @@ pub fn stop_rect() -> Rect {
     Rect::new(W as i32 - 98, 9, 84, 30)
 }
 
+/// The "Stop listening" button, shown while the microphone is on; it sits left of Stop (or at the
+/// right end when there is no Stop button).
+pub fn mic_rect(stop: bool) -> Rect {
+    let right = if stop {
+        W as i32 - 98 - 8
+    } else {
+        W as i32 - 14
+    };
+    Rect::new(right - 124, 9, 124, 30)
+}
+
 /// The Allow button, shown while a question is pending (where Stop normally is).
 pub fn allow_rect() -> Rect {
     Rect::new(W as i32 - 98, 9, 84, 30)
@@ -97,6 +108,11 @@ pub struct BarState {
 }
 
 impl BarState {
+    /// Is the "Stop listening" button showing? (A question or an answer takes the bar over.)
+    pub fn mic_button(&self) -> bool {
+        self.listening && self.prompt.is_none() && self.reply_lines().is_none()
+    }
+
     pub fn visible(&self) -> bool {
         !self.text.is_empty() || self.listening || self.prompt.is_some() || self.reply.is_some()
     }
@@ -254,6 +270,11 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
     } else {
         w - 26.0
     };
+    let right = if s.mic_button() {
+        mic_rect(s.stop).x as f32 - 14.0
+    } else {
+        right
+    };
     let max_w = right - 50.0;
     let (text, color) = if let Some(q) = &s.prompt {
         (q.clone(), TEXT)
@@ -270,6 +291,9 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
         &font::fit(&text, 15.0, max_w),
         color,
     );
+    if s.mic_button() {
+        button(&mut pm, mic_rect(s.stop), RAISED, "Stop listening", TEXT);
+    }
     if s.prompt.is_some() {
         button(&mut pm, deny_rect(), RAISED, "Deny", TEXT);
         button(&mut pm, allow_rect(), BONE, "Allow", INK);
@@ -300,6 +324,8 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
 type StopCallback = Box<dyn Fn() + Send + Sync>;
 /// Called with `true` for Allow and `false` for Deny.
 type ConfirmCallback = Box<dyn Fn(bool) + Send + Sync>;
+/// Called when the user clicks "Stop listening".
+type MuteCallback = Box<dyn Fn() + Send + Sync>;
 
 enum Cmd {
     Text(String),
@@ -324,6 +350,7 @@ impl TopBar {
         display: Option<&str>,
         on_stop: Arc<Mutex<Option<StopCallback>>>,
         on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+        on_mute: Arc<Mutex<Option<MuteCallback>>>,
     ) -> Result<Self> {
         let surf = Surface::new(
             display,
@@ -335,7 +362,7 @@ impl TopBar {
         let thread = std::thread::Builder::new()
             .name("ghosthand-top-bar".into())
             .spawn(move || {
-                if let Err(e) = run(surf, rx, on_stop, on_confirm) {
+                if let Err(e) = run(surf, rx, on_stop, on_confirm, on_mute) {
                     tracing::error!("top bar stopped: {e}");
                 }
             })
@@ -389,6 +416,7 @@ fn run(
     rx: mpsc::Receiver<Cmd>,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
     on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+    on_mute: Arc<Mutex<Option<MuteCallback>>>,
 ) -> Result<()> {
     let mut st = BarState::default();
     let mut placed: Option<Rect> = None;
@@ -472,10 +500,15 @@ fn run(
                     vec![deny_rect(), allow_rect()]
                 } else if st.reply_lines().is_some() {
                     vec![reply_rect] // a click anywhere on the answer dismisses it
-                } else if st.stop {
-                    vec![stop_rect()]
                 } else {
-                    vec![]
+                    let mut r = vec![];
+                    if st.stop {
+                        r.push(stop_rect());
+                    }
+                    if st.mic_button() {
+                        r.push(mic_rect(st.stop));
+                    }
+                    r
                 })?;
                 surf.show()?;
                 was_visible = true;
@@ -510,6 +543,10 @@ fn run(
                     }
                 } else if st.stop && stop_rect().contains(p) {
                     if let Some(cb) = on_stop.lock().unwrap().as_ref() {
+                        cb();
+                    }
+                } else if st.mic_button() && mic_rect(st.stop).contains(p) {
+                    if let Some(cb) = on_mute.lock().unwrap().as_ref() {
                         cb();
                     }
                 }
@@ -593,6 +630,41 @@ mod tests {
             ..Default::default()
         }
         .visible());
+    }
+
+    #[test]
+    fn listening_shows_a_stop_listening_button_that_never_covers_stop() {
+        let s = BarState {
+            listening: true,
+            stop: true,
+            ..Default::default()
+        };
+        assert!(s.mic_button());
+        let (m, st) = (mic_rect(true), stop_rect());
+        assert!(m.x + m.width as i32 <= st.x, "left of Stop, not on it");
+        let pm = render(&s, 0.0);
+        assert_eq!(
+            px(&pm, (m.x + 4) as u32, (m.y + 4) as u32)[..3],
+            [52, 56, 62]
+        );
+        // Alone, it takes the right end; a question or an answer hides it.
+        let alone = mic_rect(false);
+        assert!(alone.x + alone.width as i32 <= W as i32);
+        assert!(!BarState {
+            listening: false,
+            ..s.clone()
+        }
+        .mic_button());
+        assert!(!BarState {
+            prompt: Some("Allow?".into()),
+            ..s.clone()
+        }
+        .mic_button());
+        assert!(!BarState {
+            reply: Some("Done".into()),
+            ..s
+        }
+        .mic_button());
     }
 
     #[test]
