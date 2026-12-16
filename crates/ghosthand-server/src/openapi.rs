@@ -26,6 +26,7 @@ pub const OPERATIONS: &[(&str, &str)] = &[
     ("post", "/v1/sessions/{id}/stop"),
     ("post", "/v1/sessions/{id}/pause"),
     ("post", "/v1/sessions/{id}/resume"),
+    ("post", "/v1/sessions/{id}/audio"),
     ("get", "/v1/sessions/{id}/events"),
     ("get", "/v1/sessions/{id}/ws"),
 ];
@@ -264,6 +265,14 @@ pub fn spec() -> Value {
         op("Resume a session", None, plain_ok()),
         true,
     );
+    let mut audio = op(
+        "Send one spoken utterance (audio/wav, or raw s16le PCM with ?rate=): transcribed, then applied as steering or a voice command",
+        None,
+        json_ok("AudioResponse"),
+    );
+    audio["requestBody"] =
+        json!({"required": true, "content": {"audio/wav": {}, "application/octet-stream": {}}});
+    add(&mut paths, "/v1/sessions/{id}/audio", "post", audio, true);
     add(
         &mut paths,
         "/v1/sessions/{id}/events",
@@ -334,6 +343,7 @@ pub fn spec() -> Value {
                     "error": {"type": "string"},
                     "events": {"type": "integer"},
                 }), &["id", "task", "state", "events"]),
+                "AudioResponse": object(json!({"text": {"type": "string"}, "action": {"type": "string", "enum": ["message", "stop", "pause", "resume", "ignored"]}}), &["text", "action"]),
                 "MessageRequest": object(json!({"text": {"type": "string"}}), &["text"]),
             },
         },

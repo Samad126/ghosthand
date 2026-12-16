@@ -241,9 +241,93 @@ impl Default for ServerConfig {
     }
 }
 
+/// Speech-to-text backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttKind {
+    /// OpenAI-compatible `/audio/transcriptions` (OpenAI, Groq, whisper.cpp server, ...).
+    #[default]
+    Openai,
+    Gemini,
+    Mock,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    pub stt: SttKind,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    #[serde(skip_serializing)]
+    pub api_key: Option<String>,
+    /// BCP-47 / ISO-639-1 hint, e.g. "en".
+    pub language: Option<String>,
+    /// Recorder command for the microphone (default: auto-detect arecord / parecord / pw-record).
+    pub mic_command: Option<String>,
+    /// Energy threshold above the noise floor that counts as speech (RMS, 16-bit scale).
+    pub vad_threshold: f32,
+    /// Silence that ends an utterance.
+    pub silence_ms: u32,
+    /// How often to re-transcribe a growing utterance for partial results.
+    pub partial_interval_ms: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            stt: SttKind::Openai,
+            model: None,
+            base_url: None,
+            api_key_env: None,
+            api_key: None,
+            language: None,
+            mic_command: None,
+            vad_threshold: 350.0,
+            silence_ms: 700,
+            partial_interval_ms: 1200,
+        }
+    }
+}
+
+impl VoiceConfig {
+    pub fn model(&self) -> String {
+        self.model.clone().unwrap_or_else(|| match self.stt {
+            SttKind::Openai => "whisper-1".into(),
+            SttKind::Gemini => "gemini-2.5-flash".into(),
+            SttKind::Mock => "mock".into(),
+        })
+    }
+    pub fn base_url(&self) -> String {
+        self.base_url.clone().unwrap_or_else(|| match self.stt {
+            SttKind::Openai => "https://api.openai.com/v1".into(),
+            SttKind::Gemini => "https://generativelanguage.googleapis.com".into(),
+            SttKind::Mock => String::new(),
+        })
+    }
+    pub fn resolve_api_key(&self) -> Option<String> {
+        if let Some(k) = &self.api_key {
+            return Some(k.clone());
+        }
+        let env = self.api_key_env.clone().unwrap_or_else(|| {
+            match self.stt {
+                SttKind::Openai => "OPENAI_API_KEY",
+                SttKind::Gemini => "GEMINI_API_KEY",
+                SttKind::Mock => "",
+            }
+            .to_string()
+        });
+        if env.is_empty() {
+            return None;
+        }
+        std::env::var(env).ok().filter(|v| !v.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub voice: VoiceConfig,
     pub provider: ProviderConfig,
     pub agent: AgentConfig,
     pub safety: SafetyConfig,

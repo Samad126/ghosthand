@@ -311,6 +311,33 @@ impl Runner {
         Ok((img, changed, real))
     }
 
+    /// Sleep for `ms` (max 10 s). `Ok(true)` if a user message cut it short, `Err(reason)` on stop.
+    async fn interruptible_wait(&mut self, ms: u64) -> std::result::Result<bool, String> {
+        let sleep = tokio::time::sleep(std::time::Duration::from_millis(ms.min(10_000)));
+        tokio::pin!(sleep);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(40));
+        loop {
+            let closed = self.ctrl_closed;
+            tokio::select! {
+                biased;
+                _ = &mut sleep => return Ok(false),
+                c = self.ctrl_rx.recv(), if !closed => match c {
+                    None => self.ctrl_closed = true,
+                    Some(c) => match self.apply_control(c) {
+                        Flow::Stop(r) => return Err(r),
+                        Flow::Interrupt => return Ok(true),
+                        Flow::Continue => {}
+                    },
+                },
+                _ = tick.tick() => {
+                    if self.executor.stop_flag().load(Ordering::SeqCst) {
+                        return Err("stopped".into());
+                    }
+                }
+            }
+        }
+    }
+
     async fn run_tool(&mut self, id: String, name: String, input: serde_json::Value) -> ToolEnd {
         let action = match parse_tool_call(&name, &input) {
             Ok(a) => a,
@@ -348,7 +375,17 @@ impl Runner {
         });
         self.status(format!("Ghosthand: {}", real_action.name()));
 
-        let result = if let Action::Screenshot { region } = &action {
+        let result = if let Action::Wait { ms } = &real_action {
+            // Waiting is done here (not on a worker thread) so a steering message, a stop request
+            // or a hardware kill switch can cut it short.
+            match self.interruptible_wait(*ms).await {
+                Ok(true) => Ok(ActionOutcome::msg(
+                    "wait interrupted by a new user instruction",
+                )),
+                Ok(false) => Ok(ActionOutcome::ok()),
+                Err(reason) => return ToolEnd::Abort(reason),
+            }
+        } else if let Action::Screenshot { region } = &action {
             // Whole-screen shots refresh the coordinate mapping; crops are read-only detail views.
             let region = region.map(|_| match &real_action {
                 Action::Screenshot { region } => region.unwrap_or_default(),
@@ -530,7 +567,12 @@ impl Runner {
                                 name: name.clone(),
                                 input: input.clone(),
                             });
-                            match self.poll_control() {
+                            let queued = !self.pending.is_empty();
+                            match if queued {
+                                Flow::Interrupt
+                            } else {
+                                self.poll_control()
+                            } {
                                 Flow::Stop(r) => return Ok(Outcome::Stopped(r)),
                                 Flow::Interrupt => {
                                     results.push(tool_result(
@@ -549,7 +591,13 @@ impl Runner {
                                 fresh_screenshot = true;
                             }
                             match self.run_tool(id, name, input).await {
-                                ToolEnd::Result(b) => results.push(b),
+                                ToolEnd::Result(b) => {
+                                    results.push(b);
+                                    if !self.pending.is_empty() {
+                                        interrupted = true;
+                                        break;
+                                    }
+                                }
                                 ToolEnd::Done(summary, b) => {
                                     results.push(b);
                                     finished = Some(summary);

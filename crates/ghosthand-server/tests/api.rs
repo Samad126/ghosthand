@@ -485,3 +485,94 @@ async fn websocket_streams_events_and_accepts_stop() {
         .unwrap();
     assert!(tokio_tungstenite::connect_async(bare).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_audio_endpoint() {
+    use ghosthand_core::audio::Pcm;
+    let f = fixture(vec![turn("", vec![("wait", json!({"ms": 10000}))])], None);
+    let app = router(f.state.clone());
+    let (_, b, _) = call(
+        &app,
+        "POST",
+        "/v1/sessions",
+        Some(json!({"task": "long"})),
+        true,
+    )
+    .await;
+    let id = json_of(&b)["id"].as_str().unwrap().to_string();
+    let uri = format!("/v1/sessions/{id}/audio");
+    let pcm = Pcm::new(16_000, vec![100; 3200]);
+
+    let send = |body: Vec<u8>, ctype: &str, uri: String| {
+        let app = app.clone();
+        let ctype = ctype.to_string();
+        async move {
+            let req = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .header("content-type", ctype)
+                .body(Body::from(body))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            (
+                status,
+                resp.into_body()
+                    .collect()
+                    .await
+                    .unwrap()
+                    .to_bytes()
+                    .to_vec(),
+            )
+        }
+    };
+
+    // No STT backend configured yet.
+    let (s, b) = send(pcm.to_wav(), "audio/wav", uri.clone()).await;
+    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(json_of(&b)["error"]["code"], "stt_not_configured");
+
+    f.state
+        .set_stt(Arc::new(ghosthand_voice::MockStt::by_duration(vec![
+            (0, "use the other tab"),
+            (150, "stop"),
+        ])));
+    // 100ms WAV => steering message
+    let (s, b) = send(pcm.to_wav(), "audio/wav", uri.clone()).await;
+    assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(
+        json_of(&b),
+        json!({"text": "use the other tab", "action": "message"})
+    );
+    // raw PCM with an explicit rate, 400ms => "stop"
+    let raw: Vec<u8> = vec![100i16; 6400]
+        .iter()
+        .flat_map(|s| s.to_le_bytes())
+        .collect();
+    let (s, b) = send(raw, "application/octet-stream", format!("{uri}?rate=16000")).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_of(&b)["action"], "stop");
+    // empty / garbage input is a client error
+    assert_eq!(
+        send(vec![], "application/octet-stream", uri.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(b"RIFFgarbage".to_vec(), "audio/wav", uri.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    for _ in 0..100 {
+        let (_, b, _) = call(&app, "GET", &format!("/v1/sessions/{id}"), None, true).await;
+        if json_of(&b)["state"] == "stopped" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("voice stop did not stop the session");
+}

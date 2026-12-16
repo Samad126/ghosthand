@@ -385,3 +385,45 @@ async fn blackout_regions_never_reach_the_model() {
     let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
     assert!(decoded.pixels().all(|p| p.0.iter().all(|c| *c < 8)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steering_cuts_a_long_wait_short() {
+    let mock = Arc::new(MockPlatform::new(100, 100));
+    let provider = Arc::new(MockProvider::new(vec![
+        turn(
+            "",
+            vec![
+                call("wait", json!({"ms": 10000})),
+                call("click", json!({"x": 5, "y": 5})),
+            ],
+        ),
+        turn("switched", vec![]),
+    ]));
+    let s = agent(&mock, provider.clone()).start("t", StartOptions::default());
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let t = std::time::Instant::now();
+    s.send_message("new plan");
+    let r = finish(&s).await;
+    assert_eq!(r.state, SessionState::Finished);
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        t.elapsed()
+    );
+    // The click queued after the wait was skipped, and the next request carries the new instruction.
+    assert!(!mock.calls().contains(&Call::Move(Point::new(5, 5))));
+    let second = provider.requests().remove(1);
+    let all: String = second
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| {
+            if let ContentBlock::Text { text } = b {
+                Some(text.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(all.contains("User update: new plan"), "{all}");
+}

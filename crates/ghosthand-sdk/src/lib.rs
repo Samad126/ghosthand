@@ -257,6 +257,21 @@ impl Client {
         .await
     }
 
+    /// Send one utterance (16-bit mono PCM) to a session; the server transcribes it and
+    /// applies it as steering or a voice command.
+    pub async fn send_audio(
+        &self,
+        id: Uuid,
+        pcm: &ghosthand_core::audio::Pcm,
+    ) -> Result<AudioResponse> {
+        self.json(
+            self.req(Method::POST, &format!("/v1/sessions/{id}/audio"))
+                .header("content-type", "audio/wav")
+                .body(pcm.to_wav()),
+        )
+        .await
+    }
+
     pub async fn stop(&self, id: Uuid) -> Result<()> {
         self.unit(self.req(Method::POST, &format!("/v1/sessions/{id}/stop")))
             .await
