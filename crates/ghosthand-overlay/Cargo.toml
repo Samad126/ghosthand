@@ -1,0 +1,19 @@
+[package]
+name = "ghosthand-overlay"
+description = "Native click-through screen overlay (annotations, status, Stop button) for Ghosthand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghosthand-core.workspace = true
+font8x8 = "0.3"
+tiny-skia = "0.11"
+tracing.workspace = true
+x11rb = { version = "0.14", features = ["shape"] }
+
+[dev-dependencies]
+ghosthand-platform = { path = "../ghosthand-platform" }
+
+[lints]
+workspace = true
