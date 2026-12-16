@@ -551,6 +551,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghosthand-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "ghosthand-agent",
+ "ghosthand-core",
+ "ghosthand-models",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ghosthand-models"
 version = "0.1.0"
 dependencies = [
