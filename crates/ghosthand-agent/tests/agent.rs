@@ -1415,3 +1415,96 @@ async fn instant_commands_respect_the_mode_too() {
     assert_eq!(finish(&s).await.state, SessionState::Failed);
     assert!(input_calls(&mock).is_empty());
 }
+
+fn sampler_agent(mock: &Arc<MockPlatform>, provider: Arc<dyn ModelProvider>) -> Agent {
+    let mut cfg = fast_config();
+    cfg.agent.sampler = true;
+    cfg.agent.fps = 0.5; // one sample when woken, the next two seconds later
+    Agent::new(mock.clone(), provider, cfg)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_sample_serves_the_first_screenshot_and_later_ones_are_always_captured() {
+    let mock = Arc::new(MockPlatform::new(200, 100));
+    let m2 = mock.clone();
+    let seen_at_first_request = Arc::new(AtomicUsize::new(usize::MAX));
+    let seen = seen_at_first_request.clone();
+    let mut p = Hooked::new(vec![
+        turn("", vec![call("click", json!({"x": 5, "y": 5}))]),
+        turn("", vec![call("done", json!({"summary": "ok"}))]),
+    ]);
+    p.hook = Box::new(move |n| {
+        if n == 0 {
+            seen.store(m2.capture_count(), Ordering::SeqCst);
+        }
+    });
+    let inner = p.inner.clone();
+    let a = sampler_agent(&mock, Arc::new(p));
+    a.note_activity(); // the user starts talking: one sample is taken at once
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(mock.capture_count(), 1);
+    let s = a.start("look around", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert_eq!(
+        seen_at_first_request.load(Ordering::SeqCst),
+        1,
+        "the first screenshot came from the sample: no extra capture before the model was asked"
+    );
+    // The screenshot after the click is captured fresh (the sample is stale by then).
+    assert!(mock.capture_count() >= 2);
+    let second = inner.requests()[1]
+        .messages
+        .iter()
+        .map(texts)
+        .collect::<String>();
+    assert!(
+        second.contains("not changed") || second.contains("Current screen"),
+        "{second}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_sampler_nothing_runs_in_the_background() {
+    let mock = Arc::new(MockPlatform::new(50, 50));
+    let a = agent(&mock, Arc::new(MockProvider::new(vec![turn("hi", vec![])])));
+    a.note_activity();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        mock.capture_count(),
+        0,
+        "off by default: waking it does nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_is_told_when_the_screen_changed_while_the_user_spoke() {
+    let mock = Arc::new(MockPlatform::new(120, 80));
+    mock.set_frame_generator(|n| {
+        let v = if n < 1 { 255 } else { 20 };
+        Frame::solid(120, 80, [v, v, v, 255])
+    });
+    let provider = Arc::new(MockProvider::new(vec![turn("hi", vec![])]));
+    let mut cfg = fast_config();
+    cfg.agent.sampler = true;
+    cfg.agent.fps = 20.0;
+    let a = Agent::new(mock.clone(), provider.clone(), cfg);
+    a.note_activity();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    finish(&a.start("what is that", StartOptions::default())).await;
+    let first = texts(&provider.requests()[0].messages[0]);
+    assert!(
+        first.contains("changing while the user was speaking"),
+        "{first}"
+    );
+    // A quiet screen says nothing.
+    let mock = Arc::new(MockPlatform::new(120, 80));
+    let provider = Arc::new(MockProvider::new(vec![turn("hi", vec![])]));
+    let mut cfg = fast_config();
+    cfg.agent.sampler = true;
+    cfg.agent.fps = 20.0;
+    let a = Agent::new(mock, provider.clone(), cfg);
+    a.note_activity();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    finish(&a.start("what is that", StartOptions::default())).await;
+    assert!(!texts(&provider.requests()[0].messages[0]).contains("changing while"));
+}

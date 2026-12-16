@@ -394,6 +394,7 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
                 }),
             )
         });
+    let decider = build_decider(&cfg, m);
     let (mut mic, audio) = ghosthand_voice::mic::Mic::start(cfg.voice.mic_command.as_deref())
         .map_err(|e| anyhow!("{e}"))?;
     let handle = tokio::runtime::Handle::current();
@@ -404,6 +405,9 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
             .start_while_speaking(early || cfg.agent.start_while_speaking);
         if let Some(sp) = speaker {
             c = c.with_speaker(sp);
+        }
+        if let Some(d) = decider {
+            c = c.with_decider(d);
         }
         c.on_session(move |s| {
             *current.lock().unwrap() = Some(s.clone());
@@ -437,6 +441,7 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
                     println!("(started{})", if early { " early" } else { "" })
                 }
                 VoiceEvent::Steered => println!("(sent to the running task)"),
+                VoiceEvent::Ignored(t) => println!("(not for me, ignored: {t})"),
                 VoiceEvent::BargeIn => println!("(interrupted the spoken reply)"),
                 VoiceEvent::Echo(t) => println!("(ignored my own voice: {t})"),
                 VoiceEvent::Error(e) => eprintln!("voice error: {e}"),

@@ -5,6 +5,7 @@ use crate::vad::{Vad, VadConfig, VadEvent};
 use ghosthand_agent::{Agent, Session, StartOptions};
 use ghosthand_core::audio::{echo_overlap, is_noise, parse_command_with, Pcm, Stt, VoiceCommand};
 use ghosthand_core::config::{BargeIn, VoiceConfig};
+use ghosthand_core::decide::{Decider, HeuristicDecider};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -17,6 +18,8 @@ pub enum VoiceEvent {
     /// Final transcript of an utterance.
     Transcript(String),
     Command(VoiceCommand),
+    /// Heard, but judged not to be addressed to Ghosthand (`voice.ignore_unaddressed`).
+    Ignored(String),
     /// The user started talking over a spoken reply, which was cut off.
     BargeIn,
     /// A transcript that was the agent's own voice coming back through the microphone (dropped).
@@ -41,6 +44,7 @@ pub struct VoiceController {
     start_opts: StartOptions,
     on_session: Option<SessionHook>,
     speaker: Option<Arc<Speaker>>,
+    decider: Option<Arc<dyn Decider>>,
 }
 
 enum Job {
@@ -60,11 +64,19 @@ impl VoiceController {
             start_opts: StartOptions::default(),
             on_session: None,
             speaker: None,
+            decider: None,
         }
     }
 
     pub fn start_while_speaking(mut self, on: bool) -> Self {
         self.start_while_speaking = on;
+        self
+    }
+
+    /// Who decides whether speech is addressed to us (only used with `voice.ignore_unaddressed`;
+    /// the rule-based decider is used if none is given).
+    pub fn with_decider(mut self, d: Arc<dyn Decider>) -> Self {
+        self.decider = Some(d);
         self
     }
 
@@ -154,6 +166,8 @@ impl VoiceController {
                                     utterance_no += 1;
                                     samples_since_partial = 0;
                                     early_text = None;
+                                    // Wake the screen sampler (if enabled) so a recent frame is ready.
+                                    self.agent.note_activity();
                                     if playing {
                                         if let Some(sp) = &self.speaker {
                                             sp.stop();
@@ -195,7 +209,10 @@ impl VoiceController {
                             }
                             emit(VoiceEvent::Partial(text.clone()));
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
-                            if self.start_while_speaking && idle && early_text.is_none() && text.split_whitespace().count() >= 3 {
+                            if self.start_while_speaking
+                                && !self.cfg.ignore_unaddressed
+                                && idle
+                                && early_text.is_none() && text.split_whitespace().count() >= 3 {
                                 // A partial transcript may be the start of a longer request: never an instant command.
                                 let opts = StartOptions { no_instant: true, ..self.start_opts.clone() };
                                 let s = self.agent.start(text.clone(), opts);
@@ -227,6 +244,15 @@ impl VoiceController {
                             }
                             if command.is_some() {
                                 continue; // a bare command with nothing running is not a task
+                            }
+                            if self.cfg.ignore_unaddressed {
+                                let decider: Arc<dyn Decider> = self.decider.clone().unwrap_or_else(|| {
+                                    Arc::new(HeuristicDecider::new(self.cfg.wake_words.clone()))
+                                });
+                                if !decider.addressed_to_me(&text).await.is_addressed() {
+                                    emit(VoiceEvent::Ignored(text));
+                                    continue;
+                                }
                             }
                             match (live, early_text.take()) {
                                 (Some(s), Some(early)) => {

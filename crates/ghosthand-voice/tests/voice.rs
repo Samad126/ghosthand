@@ -766,3 +766,182 @@ async fn narration_speaks_sentences_while_the_model_writes_and_does_not_repeat_t
         ]
     );
 }
+
+// ---- is this speech for me? -----------------------------------------------------------------
+
+use ghosthand_core::decide::{Answer, Decider, HeuristicDecider, ModelDecider};
+
+fn one_utterance(text: &'static str) -> (Arc<MockStt>, Vec<i16>) {
+    let mut audio = silence(400);
+    audio.extend(tone(900));
+    audio.extend(silence(1200));
+    (Arc::new(MockStt::always(text)), audio)
+}
+
+fn listening_cfg() -> VoiceConfig {
+    VoiceConfig {
+        ignore_unaddressed: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_talk_is_ignored_and_requests_are_not() {
+    let (ag, provider) = agent(vec![]);
+    let (stt, audio) = one_utterance("yeah I told him about it yesterday");
+    let (s, ev) = run(VoiceController::new(ag, stt, listening_cfg()), audio).await;
+    assert!(s.is_none(), "{ev:?}");
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, VoiceEvent::Ignored(t) if t.contains("told him"))),
+        "{ev:?}"
+    );
+    assert!(provider.requests().is_empty());
+
+    let (ag, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let (stt, audio) = one_utterance("search for cheap flights to Lisbon");
+    let (s, ev) = run(VoiceController::new(ag, stt, listening_cfg()), audio).await;
+    assert!(s.is_some(), "{ev:?}");
+    assert!(!ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))));
+
+    // Off by default: the same remark starts a task, exactly as before.
+    let (ag, _) = agent(vec![turn(vec![("done", json!({"summary": "ok"}))], "")]);
+    let (stt, audio) = one_utterance("yeah I told him about it yesterday");
+    let (s, _) = run(VoiceController::new(ag, stt, VoiceConfig::default()), audio).await;
+    assert!(s.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_still_works_when_unaddressed_speech_is_filtered() {
+    let (ag, _) = agent(vec![turn(vec![("wait", json!({"ms": 10000}))], "")]);
+    let stt = Arc::new(MockStt::by_duration(vec![
+        (0, "search for something slow"),
+        (2200, "stop"),
+    ]));
+    let mut audio = silence(300);
+    audio.extend(tone(700));
+    audio.extend(silence(1000));
+    audio.extend(tone(2000));
+    audio.extend(silence(1000));
+    let (s, ev) = run(VoiceController::new(ag, stt, listening_cfg()), audio).await;
+    assert!(
+        ev.contains(&VoiceEvent::Command(
+            ghosthand_core::audio::VoiceCommand::Stop
+        )),
+        "{ev:?}"
+    );
+    assert_eq!(s.unwrap().wait().await.state, SessionState::Stopped);
+}
+
+fn answer_turn(addressed: &str) -> Turn {
+    turn(vec![("answer", json!({"addressed": addressed}))], "")
+}
+
+struct Slow(u64);
+#[async_trait::async_trait]
+impl ghosthand_core::model::ModelProvider for Slow {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn model(&self) -> &str {
+        "slow"
+    }
+    async fn stream(
+        &self,
+        _: ghosthand_core::model::ModelRequest,
+    ) -> ghosthand_core::Result<ghosthand_core::model::ChunkStream> {
+        tokio::time::sleep(Duration::from_millis(self.0)).await;
+        Err(ghosthand_core::Error::model("too late"))
+    }
+}
+
+fn model_decider(p: Arc<dyn ghosthand_core::model::ModelProvider>, ms: u64) -> ModelDecider {
+    ModelDecider::new(
+        p,
+        HeuristicDecider::new(vec!["ghosthand".into()]),
+        Duration::from_millis(ms),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_decision_model_overrules_the_rules_on_unclear_speech_only_through_its_answer() {
+    // The rules say "unsure" about this remark; the model decides.
+    let unclear = "that dog looks hungry";
+    assert_eq!(HeuristicDecider::new(vec![]).judge(unclear), Answer::Unsure);
+    let no = model_decider(Arc::new(MockProvider::new(vec![answer_turn("no")])), 800);
+    assert_eq!(no.addressed_to_me(unclear).await, Answer::No);
+    let yes = model_decider(Arc::new(MockProvider::new(vec![answer_turn("yes")])), 800);
+    assert_eq!(yes.addressed_to_me(unclear).await, Answer::Yes);
+    // A model that just talks instead of calling the tool is still understood.
+    let chatty = model_decider(
+        Arc::new(MockProvider::new(vec![turn(
+            vec![],
+            "No. That is background talk.",
+        )])),
+        800,
+    );
+    assert_eq!(chatty.addressed_to_me(unclear).await, Answer::No);
+    // The request the model saw: the speech, the one tool, and nothing about the screen.
+    let p = Arc::new(MockProvider::new(vec![answer_turn("no")]));
+    let d = model_decider(p.clone(), 800);
+    d.addressed_to_me(unclear).await;
+    let req = &p.requests()[0];
+    assert_eq!(req.tools.len(), 1);
+    assert_eq!(req.tools[0].name, "answer");
+    assert!(req.messages[0]
+        .content
+        .iter()
+        .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(unclear))));
+    assert!(req.messages.iter().all(|m| m
+        .content
+        .iter()
+        .all(|b| !matches!(b, ContentBlock::Image { .. }))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_broken_or_confused_model_falls_back_to_the_rules() {
+    // Too slow: gives up after the timeout, and says so quickly.
+    let slow = model_decider(Arc::new(Slow(2000)), 60);
+    let t = std::time::Instant::now();
+    assert_eq!(
+        slow.addressed_to_me("yeah I told him about it yesterday")
+            .await,
+        Answer::No
+    );
+    assert_eq!(
+        slow.addressed_to_me("open the browser please").await,
+        Answer::Yes
+    );
+    assert!(
+        t.elapsed() < Duration::from_millis(600),
+        "{:?}",
+        t.elapsed()
+    );
+    // An error from the provider.
+    let broken = model_decider(Arc::new(MockProvider::new(vec![])), 800);
+    assert_eq!(broken.addressed_to_me("hmm okay").await, Answer::No);
+    // An unreadable answer.
+    let junk = model_decider(
+        Arc::new(MockProvider::new(vec![turn(
+            vec![("answer", json!({"addressed": "maybe"}))],
+            "",
+        )])),
+        800,
+    );
+    assert_eq!(junk.addressed_to_me("scroll down").await, Answer::Yes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_voice_loop_uses_the_decision_model_when_given_one() {
+    let (ag, provider) = agent(vec![]);
+    let decider = Arc::new(model_decider(
+        Arc::new(MockProvider::new(vec![answer_turn("no")])),
+        800,
+    ));
+    let (stt, audio) = one_utterance("that dog looks hungry");
+    let c = VoiceController::new(ag, stt, listening_cfg()).with_decider(decider);
+    let (s, ev) = run(c, audio).await;
+    assert!(s.is_none(), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, VoiceEvent::Ignored(_))));
+    assert!(provider.requests().is_empty());
+}
