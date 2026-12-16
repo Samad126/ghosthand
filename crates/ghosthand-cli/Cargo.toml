@@ -1,0 +1,39 @@
+[package]
+name = "ghosthand-cli"
+description = "The `ghosthand` command-line tool: run tasks, serve the API, MCP server, voice mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ghosthand"
+path = "src/main.rs"
+
+[dependencies]
+ghosthand-core.workspace = true
+ghosthand-agent = { path = "../ghosthand-agent" }
+ghosthand-models = { path = "../ghosthand-models" }
+ghosthand-platform = { path = "../ghosthand-platform" }
+ghosthand-overlay = { path = "../ghosthand-overlay" }
+ghosthand-voice = { path = "../ghosthand-voice" }
+ghosthand-server = { path = "../ghosthand-server" }
+ghosthand-mcp = { path = "../ghosthand-mcp" }
+ghosthand-sdk = { path = "../ghosthand-sdk" }
+anyhow.workspace = true
+async-trait.workspace = true
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+ghosthand-sdk = { path = "../ghosthand-sdk" }
+tempfile = "3"
+
+[lints]
+workspace = true

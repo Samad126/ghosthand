@@ -26,12 +26,15 @@ pub enum VoiceEvent {
     Error(String),
 }
 
+type SessionHook = Arc<dyn Fn(&Session) + Send + Sync>;
+
 pub struct VoiceController {
     agent: Agent,
     stt: Arc<dyn Stt>,
     cfg: VoiceConfig,
     start_while_speaking: bool,
     start_opts: StartOptions,
+    on_session: Option<SessionHook>,
 }
 
 enum Job {
@@ -49,11 +52,18 @@ impl VoiceController {
             cfg,
             start_while_speaking,
             start_opts: StartOptions::default(),
+            on_session: None,
         }
     }
 
     pub fn start_while_speaking(mut self, on: bool) -> Self {
         self.start_while_speaking = on;
+        self
+    }
+
+    /// Called with every session the controller starts (to attach UI, kill switches, printers).
+    pub fn on_session(mut self, f: impl Fn(&Session) + Send + Sync + 'static) -> Self {
+        self.on_session = Some(Arc::new(f));
         self
     }
 
@@ -141,6 +151,9 @@ impl VoiceController {
                             let idle = session.as_ref().is_none_or(|s| s.state().is_terminal());
                             if self.start_while_speaking && idle && early_text.is_none() && text.split_whitespace().count() >= 3 {
                                 let s = self.agent.start(text.clone(), self.start_opts.clone());
+                                if let Some(f) = &self.on_session {
+                                    f(&s);
+                                }
                                 emit(VoiceEvent::SessionStarted { id: s.id(), early: true });
                                 early_text = Some(text);
                                 session = Some(s);
@@ -177,6 +190,9 @@ impl VoiceController {
                                 }
                                 (None, _) => {
                                     let s = self.agent.start(text, self.start_opts.clone());
+                                    if let Some(f) = &self.on_session {
+                                        f(&s);
+                                    }
                                     emit(VoiceEvent::SessionStarted { id: s.id(), early: false });
                                     session = Some(s);
                                 }

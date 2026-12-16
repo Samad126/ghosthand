@@ -1,0 +1,491 @@
+//! End-to-end tests of the real `ghosthand` binary (mock platform + scripted model, plus nested Xephyr).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+fn bin() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghosthand"));
+    // Never read the developer's real config or keys.
+    c.env("HOME", "/nonexistent")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GHOSTHAND_CONFIG");
+    for k in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GHOSTHAND_TOKEN",
+    ] {
+        c.env_remove(k);
+    }
+    c
+}
+
+fn script(dir: &Path) -> std::path::PathBuf {
+    let p = dir.join("script.json");
+    std::fs::write(
+        &p,
+        r#"[
+          {"text": "Clicking.", "tool_calls": [{"name": "click", "input": {"x": 10, "y": 20}}, {"name": "type", "input": {"text": "hi"}}]},
+          {"text": "", "tool_calls": [{"name": "done", "input": {"summary": "all done"}}]}
+        ]"#,
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn run_with_mock_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--speed",
+            "fastest",
+            "--mouse-speed",
+            "0",
+            "--mock-script",
+        ])
+        .arg(script(dir.path()))
+        .arg("click and type")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("Clicking."), "{stdout}");
+    assert!(stdout.contains("→ click"), "{stdout}");
+    assert!(stdout.contains("→ type"), "{stdout}");
+    assert!(stdout.contains("✓ all done"), "{stdout}");
+}
+
+#[test]
+fn run_failure_and_stop_exit_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    // Exhausted script => model error => exit 1.
+    let p = dir.path().join("empty.json");
+    std::fs::write(&p, "[]").unwrap();
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--mock-script",
+        ])
+        .arg(&p)
+        .arg("x")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("error"));
+    // A missing API key is a clear startup error, not a hang.
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "run",
+            "--provider",
+            "anthropic",
+            "do it",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("API key"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn act_screenshot_windows_on_mock() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = bin()
+        .args(["--platform", "mock", "act", "click", "5", "6"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let out = bin()
+        .args(["--platform", "mock", "act", r#"{"type":"cursor_position"}"#])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"x\""));
+    // Blocked chord is refused with a non-zero exit.
+    let out = bin()
+        .args(["--platform", "mock", "act", "key", "ctrl+alt+Delete"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("blocked"));
+    let shot = dir.path().join("s.png");
+    let out = bin()
+        .args(["--platform", "mock", "screenshot", "-o"])
+        .arg(&shot)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(std::fs::read(&shot)
+        .unwrap()
+        .starts_with(&[0x89, b'P', b'N', b'G']));
+    let jpg = dir.path().join("s.jpg");
+    assert!(bin()
+        .args([
+            "--platform",
+            "mock",
+            "screenshot",
+            "--region",
+            "0,0,50,40",
+            "-o"
+        ])
+        .arg(&jpg)
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::fs::read(&jpg).unwrap().starts_with(&[0xFF, 0xD8]));
+    assert!(!bin()
+        .args(["--platform", "mock", "screenshot", "--region", "1,2"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(bin()
+        .args(["--platform", "mock", "windows"])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn config_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("sub/config.toml");
+    let run = |args: &[&str]| bin().arg("--config").arg(&cfg).args(args).output().unwrap();
+    assert!(run(&["config", "path"])
+        .stdout
+        .starts_with(cfg.to_str().unwrap().as_bytes()));
+    let init = run(&["config", "init"]);
+    assert!(init.status.success());
+    assert!(cfg.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert!(
+        !run(&["config", "init"]).status.success(),
+        "must not overwrite"
+    );
+    assert!(run(&["config", "init", "--force"]).status.success());
+    // Secrets in the file never come back out.
+    std::fs::write(
+        &cfg,
+        "[provider]\nkind = \"openai\"\napi_key = \"sk-leak-me\"\n",
+    )
+    .unwrap();
+    let shown = run(&["config", "show"]);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        text.contains("openai") && !text.contains("sk-leak-me"),
+        "{text}"
+    );
+    // Broken config is reported, not ignored.
+    std::fs::write(&cfg, "provider = [").unwrap();
+    assert!(!run(&["config", "show"]).status.success());
+}
+
+#[test]
+fn completions_and_help() {
+    let out = bin().args(["completions", "bash"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ghosthand"));
+    let help = bin().arg("--help").output().unwrap();
+    let t = String::from_utf8_lossy(&help.stdout);
+    for c in [
+        "run",
+        "listen",
+        "serve",
+        "mcp",
+        "screenshot",
+        "act",
+        "doctor",
+        "stop",
+        "config",
+    ] {
+        assert!(t.contains(c), "help is missing `{c}`");
+    }
+}
+
+struct Kill(Child);
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn read_line_with_prefix(child: &mut Child, prefix: &str) -> String {
+    let out = child.stdout.as_mut().unwrap();
+    let mut r = BufReader::new(out);
+    for _ in 0..10 {
+        let mut l = String::new();
+        r.read_line(&mut l).unwrap();
+        if let Some(rest) = l.trim().strip_prefix(prefix) {
+            return rest.trim().to_string();
+        }
+    }
+    panic!("no line starting with {prefix}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_end_to_end_with_sdk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = bin()
+        .args([
+            "--platform",
+            "mock",
+            "serve",
+            "--provider",
+            "mock",
+            "--no-overlay",
+            "--bind",
+            "127.0.0.1:0",
+            "--token",
+            "tok123",
+            "--mock-script",
+        ])
+        .arg(script(dir.path()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let url = read_line_with_prefix(&mut child, "listening on");
+    let _guard = Kill(child);
+    let c = ghosthand_sdk::Client::new(url.clone(), "tok123");
+    assert!(c.health().await.unwrap());
+    assert_eq!(c.models().await.unwrap().provider, "mock");
+    let s = c.create_session("go").await.unwrap();
+    let done = tokio::time::timeout(Duration::from_secs(15), c.wait(s.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.summary.as_deref(), Some("all done"));
+    // MCP over HTTP is mounted on the same server and uses the same token.
+    let http = reqwest_post(
+        &format!("{url}/mcp"),
+        "tok123",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+    )
+    .await;
+    assert!(http.contains("run_task"), "{http}");
+    assert!(reqwest_post(&format!("{url}/mcp"), "bad", "{}")
+        .await
+        .contains("unauthorized"));
+    // `ghosthand stop` works against it.
+    let out = bin()
+        .args(["stop", "--url", &url, "--token", "tok123"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+async fn reqwest_post(url: &str, token: &str, body: &str) -> String {
+    // The SDK re-exports nothing for raw calls; a plain TCP HTTP/1.1 request keeps this test dependency-free.
+    let u = url.trim_start_matches("http://");
+    let (host, path) = u.split_once('/').unwrap();
+    let mut s = tokio::net::TcpStream::connect(host).await.unwrap();
+    let req = format!(
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut s, req.as_bytes())
+        .await
+        .unwrap();
+    let mut out = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut s, &mut out)
+        .await
+        .unwrap();
+    out
+}
+
+#[test]
+fn serve_refuses_open_binds_without_token() {
+    let out = bin()
+        .args([
+            "--platform",
+            "mock",
+            "serve",
+            "--provider",
+            "mock",
+            "--bind",
+            "0.0.0.0:0",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("token"));
+}
+
+#[test]
+fn mcp_over_stdio() {
+    let mut child = bin()
+        .args([
+            "--platform",
+            "mock",
+            "mcp",
+            "--provider",
+            "mock",
+            "--no-overlay",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#
+    )
+    .unwrap();
+    writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"screenshot","arguments":{{}}}}}}"#).unwrap();
+    drop(stdin); // EOF ends the server
+    let mut lines = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map(|l| l.unwrap());
+    let init = lines.next().unwrap();
+    assert!(
+        init.contains("\"serverInfo\"") && init.contains("ghosthand"),
+        "{init}"
+    );
+    let shot = lines.next().unwrap();
+    assert!(shot.contains("\"type\":\"image\""), "{shot}");
+    assert!(child.wait().unwrap().success());
+}
+
+// ------------------------------------------------------------------ real binary on a real X server
+
+struct Xephyr(Child);
+impl Drop for Xephyr {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn xephyr(num: u32) -> Option<Xephyr> {
+    let child = Command::new("Xephyr")
+        .args([
+            &format!(":{num}"),
+            "-screen",
+            "640x480",
+            "-ac",
+            "-br",
+            "-noreset",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    for _ in 0..100 {
+        if Path::new(&format!("/tmp/.X11-unix/X{num}")).exists() {
+            std::thread::sleep(Duration::from_millis(300));
+            return Some(Xephyr(child));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+/// Parse `act cursor` output. Xephyr is a window on the developer's real desktop, whose window
+/// manager can nudge the pointer by a few pixels, so positions are compared with a tolerance.
+fn cursor(out: &std::process::Output) -> (i64, i64) {
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("cursor json");
+    (v["x"].as_i64().unwrap(), v["y"].as_i64().unwrap())
+}
+
+fn near(a: i64, b: i64) -> bool {
+    (a - b).abs() <= 10
+}
+
+#[test]
+fn real_binary_against_nested_x_server() {
+    let Some(_x) = xephyr(95) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let on = |args: &[&str]| {
+        let mut c = bin();
+        c.env("DISPLAY", ":95").args(args);
+        c.output().unwrap()
+    };
+    let shot = dir.path().join("x.png");
+    let out = on(&["screenshot", "-o", shot.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("640x480"));
+    let out = on(&["act", "move", "123", "234"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (x, y) = cursor(&on(&["act", "cursor"]));
+    assert!(near(x, 123) && near(y, 234), "pointer at {x},{y}");
+    let out = on(&["doctor"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("✓ x11 + XTEST") && text.contains("640x480") && text.contains("✓ overlay"),
+        "{text}"
+    );
+    // A full agent run, with the overlay + kill switch + Stop button active on a real display.
+    let s = script(dir.path());
+    let out = on(&[
+        "run",
+        "--provider",
+        "mock",
+        "--speed",
+        "fastest",
+        "--mouse-speed",
+        "0",
+        "--mock-script",
+        s.to_str().unwrap(),
+        "click and type",
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("✓ all done"), "{text}");
+    let out = on(&["act", "cursor"]);
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("\"x\": 10"),
+        "agent's click should have moved the pointer"
+    );
+}

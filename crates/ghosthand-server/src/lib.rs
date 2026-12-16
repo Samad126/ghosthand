@@ -106,6 +106,25 @@ impl AppState {
         })
     }
 
+    /// Stop every running session (wired to the keyboard kill switch and the Stop button).
+    pub fn stop_all(&self, reason: &str) {
+        for s in self.sessions.lock().unwrap().values() {
+            if !s.state().is_terminal() {
+                s.stop(reason);
+            }
+        }
+    }
+
+    /// Number of sessions that have not ended.
+    pub fn active_sessions(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| !s.state().is_terminal())
+            .count()
+    }
+
     /// Enable `POST /v1/sessions/{id}/audio` by providing a speech-to-text backend.
     pub fn set_stt(&self, stt: Arc<dyn Stt>) {
         let _ = self.stt.set(stt);

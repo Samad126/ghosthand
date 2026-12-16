@@ -1,34 +1,170 @@
 # Ghosthand
 
-An open-source, **100% Rust** alternative to OpenAI's Skydive: a fast, interruptible computer-use agent
-that watches your screen, listens (or reads), and clicks, types and scrolls for you — with every
-capability available over an API.
+**An open-source, 100 % Rust alternative to OpenAI's Skydive** — a fast, interruptible computer-use agent
+that looks at your screen, listens (or reads), and clicks, types and scrolls for you. Every capability is
+also an API: Rust library, REST, Server-Sent Events, WebSocket, MCP, and a CLI.
 
-> Skydive (Dec 2026) is macOS-only and has no developer API. Ghosthand runs locally, works with
-> any model provider (Anthropic Claude, OpenAI-compatible endpoints, Google Gemini), and exposes
-> a Rust library, REST + WebSocket/SSE API, MCP server and CLI.
+No Electron, no JavaScript, no web view. One `cargo build`.
 
-**Status:** under active development. Linux/X11 first; macOS/Windows backends are planned behind the same traits.
+> OpenAI's Skydive (December 2026) is macOS-only, tied to the ChatGPT app, and has no developer API.
+> Ghosthand runs locally, works with the model you choose (Anthropic Claude, any OpenAI-compatible
+> endpoint, Google Gemini), and exposes everything it does.
 
-## Design
+## What maps to what
+
+| Skydive | Ghosthand |
+|---|---|
+| Acts while you're still talking | Tool calls execute **the moment they stream in**; `--early` also starts the task from the first words of a spoken request (`start_while_speaking`) |
+| Voice and text, switchable mid-session | `ghosthand listen` (mic → VAD → speech-to-text) and typed steering; both can redirect a running task |
+| On-screen overlays and annotations | Native shaped, click-through X11 overlay: click highlights, boxes, arrows, captions, a status line, and an "agent active" frame; drawable through the API |
+| Up to ~300 clicks/min, adjustable mouse speed | `careful` 60 / `default` 150 / `fastest` 300 clicks per minute caps, plus a `mouse_speed` multiplier (0 = teleport) |
+| Stop button, Escape ×2, session shortcut | On-screen **Stop** button, double-Escape, Ctrl+Space, spoken "stop", `POST …/stop`, `ghosthand stop`, Ctrl+C — all interrupt even a mouse move or a `wait` in flight; and it aborts if **you** grab the mouse |
+| (no API) | REST + SSE + WebSocket + MCP + Rust SDK + CLI + OpenAPI |
+
+## Quick start
+
+```bash
+cargo build --release            # binary: target/release/ghosthand
+ghosthand doctor                 # what works on this machine
+ghosthand config init            # writes ~/.config/ghosthand/config.toml (mode 600)
+
+export ANTHROPIC_API_KEY=...     # or OPENAI_API_KEY / GEMINI_API_KEY
+ghosthand run "open the calculator and compute 17 * 23"
+```
+
+Use a local model through any OpenAI-compatible server (llama.cpp, Ollama, vLLM, LM Studio):
+
+```bash
+ghosthand run --provider openai --base-url http://localhost:8080/v1 --model my-vision-model "…"
+```
+
+While a task runs you can type to steer it (`/stop`, `/pause`, `/resume` also work), or press Escape twice.
+
+### Direct control (no model needed)
+
+```bash
+ghosthand screenshot -o now.png --region 0,0,800,600
+ghosthand act click 400 300
+ghosthand act type "hello world"
+ghosthand act key ctrl+shift+t
+ghosthand act '{"type":"scroll","x":400,"y":300,"dy":5}'
+ghosthand windows
+```
+
+### Voice
+
+```bash
+export OPENAI_API_KEY=...        # speech-to-text (or voice.stt = "gemini", or a local whisper server via voice.base_url)
+ghosthand listen --early         # speak a task; say "stop", "pause", "resume"; speak again to steer
+```
+
+The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
+
+## The API
+
+```bash
+ghosthand serve                  # prints the address and a bearer token
+```
+
+Everything is under `/v1`, authenticated with `Authorization: Bearer <token>` (or `x-api-key`).
+The full machine-readable description is served at `/openapi.json`.
+
+| | |
+|---|---|
+| Sessions | `POST/GET /v1/sessions`, `GET/DELETE /v1/sessions/{id}`, `POST …/messages`, `…/stop`, `…/pause`, `…/resume`, `POST …/audio` (one spoken utterance, WAV or raw PCM) |
+| Live events | `GET /v1/sessions/{id}/events` (SSE, backlog then live) and `GET /v1/sessions/{id}/ws` (WebSocket; send `{"type":"message","text":…}`, `pause`, `resume`, `stop`) |
+| Direct control | `GET /v1/screen` (png/jpeg, region, downscale), `GET /v1/screen/info`, `POST /v1/actions`, `POST /v1/actions/batch`, `GET /v1/windows`, `GET/PUT /v1/clipboard` |
+| Overlay | `POST /v1/overlay`, `DELETE /v1/overlay`, `DELETE /v1/overlay/{id}` |
+| Info | `GET /v1/models`, `GET /v1/config` (secrets removed), `GET /healthz` |
+| MCP | `POST /mcp` (Streamable-HTTP style), same token |
+
+```bash
+TOKEN=...   # printed by `ghosthand serve`
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:7777/v1/sessions \
+     -H 'content-type: application/json' -d '{"task":"open firefox","speed":"fastest"}'
+curl -N -H "Authorization: Bearer $TOKEN" localhost:7777/v1/sessions/<id>/events
+```
+
+Rust client: `ghosthand-sdk` (`Client::create_session`, `events`, `socket`, `action`, `screenshot`, …).
+
+### MCP
+
+Give Claude Desktop, an IDE agent, or any MCP client control of your screen — with Ghosthand's safety policy applied:
+
+```json
+{ "mcpServers": { "ghosthand": { "command": "ghosthand", "args": ["mcp"] } } }
+```
+
+Tools: `screenshot`, `click`, `mouse_move`, `drag`, `scroll`, `type`, `key`, `wait`, `list_windows`, `focus_window`,
+`clipboard_get/set`, `open_url`, `annotate`, `clear_overlay`, plus `run_task`, `session_status`, `session_message`, `session_stop`
+to delegate whole tasks to Ghosthand's own agent. The direct tools work without any model configured.
+
+## Safety model
+
+This software drives your real keyboard and mouse. The defaults are conservative:
+
+* **Always interruptible**: Stop button, Escape ×2, Ctrl+Space, voice, API, Ctrl+C. Stop interrupts mid-action, not "after the current step".
+* **Mouse takeover**: if you move the mouse during a run, the agent stops.
+* **Rate cap** per speed profile, plus an optional lower cap (`safety.max_clicks_per_minute`).
+* **Denied key combos** (Ctrl+Alt+Delete, Ctrl+Alt+F1–F7, …), **URL scheme allow-list** (`http`/`https`), and **confirmation** before typing destructive-looking shell commands (`rm -rf`, `sudo`, `curl | sh`, …).
+* **Privacy**: `safety.blackout_regions` and `safety.blocked_window_titles` are painted black **before** a frame leaves the machine, and input is refused while a blocked window is active. Frames and audio are never written to disk.
+* **API hardening**: bearer token (constant-time compare), loopback-only by default, `Host` header allow-list against DNS rebinding, refusal to bind a non-loopback address without a fixed token, API keys never serialised back out.
+
+## Configuration
+
+`~/.config/ghosthand/config.toml` (see `ghosthand config init`):
+
+```toml
+[provider]
+kind = "anthropic"            # anthropic | openai | gemini | mock
+# model = "..."; base_url = "..."; api_key_env = "MY_KEY_VAR"
+
+[agent]
+speed = "default"             # careful | default | fastest
+mouse_speed = 1.0
+max_steps = 60
+max_image_side = 1280
+
+[safety]
+blocked_window_titles = ["KeePass", "1Password"]
+blackout_regions = []
+
+[voice]
+stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
+```
+
+## Architecture
 
 | Crate | Role |
 |---|---|
-| `ghosthand-core` | Types, traits (`Platform`, `Overlay`, `ModelProvider`), safety policy, action executor, mock platform |
-| `ghosthand-platform` | OS backends (X11) |
-| `ghosthand-models` | Anthropic / OpenAI-compatible / Gemini providers |
-| `ghosthand-agent` | Real-time agent loop |
-| `ghosthand-server` / `-sdk` / `-mcp` | REST, WebSocket, SSE, MCP, and a Rust client |
-| `ghosthand-overlay` | Native on-screen annotations and Stop button |
-| `ghosthand-voice` | Mic capture, VAD, speech-to-text |
+| `ghosthand-core` | Types, `Platform`/`Overlay`/`ModelProvider` traits, safety policy, action executor, config, wire types, mock platform |
+| `ghosthand-platform` | X11 backend in pure Rust (`x11rb`): capture, XTEST input, EWMH windows, clipboard, kill-switch watcher |
+| `ghosthand-models` | Anthropic, OpenAI-compatible and Gemini providers with SSE streaming + tool use; scripted mock |
+| `ghosthand-agent` | The streaming agent loop: act-while-streaming, steering, pause/resume, coordinate mapping, image pruning |
+| `ghosthand-overlay` | Shaped click-through overlay (`tiny-skia` + X SHAPE) with Stop button |
+| `ghosthand-voice` | Mic capture, VAD, speech-to-text (OpenAI-compatible / Gemini), spoken control |
+| `ghosthand-server` | REST + SSE + WebSocket API (`axum`), OpenAPI |
+| `ghosthand-mcp` | MCP server (stdio + HTTP) |
+| `ghosthand-sdk` | Typed Rust client |
 | `ghosthand-cli` | The `ghosthand` binary |
 
-## Safety first
+Adding a platform means implementing the `Platform` trait; everything above it (safety, pacing, redaction, agent, APIs) is shared.
 
-* Double-Escape, an on-screen Stop button, and a stop API abort a run immediately.
-* Click rate is capped per speed profile (`careful` 60, `default` 150, `fastest` 300 per minute).
-* Blackout regions and blocked windows are redacted from frames **before** they leave the machine.
-* No frames or audio are persisted. The API binds to localhost and requires a bearer token.
+## Honest limitations
+
+* **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
+* **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
+* **Voice is speech-to-text based**, not a native audio model, so there is no text-to-speech reply yet.
+* The overlay is opaque 1-bit-shaped (works without a compositor); no translucency or anti-aliased edges.
+* Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
+
+## Development
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace      # X11 tests use a nested Xephyr server if installed (never your real desktop)
+```
 
 ## License
 
