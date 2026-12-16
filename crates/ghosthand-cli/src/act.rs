@@ -1,7 +1,7 @@
 //! `ghosthand act ...`: build an [`Action`] from JSON or a compact shorthand.
 
 use anyhow::{anyhow, bail, Context, Result};
-use ghosthand_core::action::{Action, MouseButton};
+use ghosthand_core::action::{Action, MouseButton, WindowOp};
 
 fn int(s: &str, what: &str) -> Result<i32> {
     s.parse()
@@ -91,9 +91,29 @@ pub fn parse(args: &[String]) -> Result<Action> {
                 Action::ClipboardSet { text: rest.join(" ") }
             }
         }
+        "workspace" | "desktop" => {
+            need(1, "workspace next|previous|N")?;
+            Action::Workspace { to: rest[0].clone() }
+        }
+        "window" => {
+            need(1, "window focus TITLE | minimize | maximize | restore | fullscreen | exit-fullscreen | show-desktop | close")?;
+            let op = match rest[0].to_lowercase().replace('-', "_").as_str() {
+                "focus" => WindowOp::Focus,
+                "minimize" | "minimise" => WindowOp::Minimize,
+                "maximize" | "maximise" => WindowOp::Maximize,
+                "restore" => WindowOp::Restore,
+                "fullscreen" => WindowOp::Fullscreen,
+                "exit_fullscreen" => WindowOp::ExitFullscreen,
+                "show_desktop" => WindowOp::ShowDesktop,
+                "close" => WindowOp::Close,
+                other => bail!("unknown window operation '{other}'"),
+            };
+            let title = (rest.len() > 1).then(|| rest[1..].join(" "));
+            Action::Window { op, title }
+        }
         "windows" => Action::ListWindows,
         "cursor" => Action::CursorPosition,
-        other => bail!("unknown action '{other}' (try: click, move, drag, scroll, type, key, wait, url, focus, clipboard, windows, cursor, or a JSON object)"),
+        other => bail!("unknown action '{other}' (try: click, move, drag, scroll, type, key, wait, url, focus, clipboard, windows, workspace, window, cursor, or a JSON object)"),
     })
 }
 
@@ -103,6 +123,34 @@ mod tests {
 
     fn p(s: &str) -> Result<Action> {
         parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn workspace_and_window_shorthand() {
+        assert_eq!(
+            p("workspace next").unwrap(),
+            Action::Workspace { to: "next".into() }
+        );
+        assert_eq!(
+            p("desktop 2").unwrap(),
+            Action::Workspace { to: "2".into() }
+        );
+        assert_eq!(
+            p("window focus visual studio code").unwrap(),
+            Action::Window {
+                op: WindowOp::Focus,
+                title: Some("visual studio code".into())
+            }
+        );
+        assert_eq!(
+            p("window exit-fullscreen").unwrap(),
+            Action::Window {
+                op: WindowOp::ExitFullscreen,
+                title: None
+            }
+        );
+        assert!(p("window explode").is_err());
+        assert!(p("workspace").is_err());
     }
 
     #[test]

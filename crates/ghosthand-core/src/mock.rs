@@ -1,10 +1,10 @@
 //! In-memory [`Platform`] for tests, demos and CI. Records every call.
 
-use crate::action::MouseButton;
+use crate::action::{MouseButton, WindowOp};
 use crate::error::{Error, Result};
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect, ScreenInfo};
-use crate::platform::{Platform, WindowInfo};
+use crate::platform::{DesktopInfo, Platform, WindowInfo};
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +17,10 @@ pub enum Call {
     Focus(u64),
     OpenUrl(String),
     Launch(String),
+    /// Switched to this workspace (0-based).
+    Desktop(u32),
+    /// A window operation on the active window (or the desktop).
+    Window(WindowOp),
     /// Handle of the control pressed through accessibility.
     Press(String),
     SetText(String, String),
@@ -38,6 +42,7 @@ struct State {
     generator: Option<FrameGen>,
     captures: usize,
     launch_fails: bool,
+    desktops: Option<DesktopInfo>,
     a11y: Option<Vec<crate::a11y::A11yNode>>,
 }
 
@@ -57,6 +62,7 @@ impl MockPlatform {
                 generator: None,
                 captures: 0,
                 launch_fails: false,
+                desktops: None,
                 a11y: None,
             }),
         }
@@ -97,6 +103,12 @@ impl MockPlatform {
     }
 
     /// Make `launch_app` fail, as for an application that is not installed.
+    /// Simulate `count` workspaces with `current` (0-based) showing. Without this, the mock has
+    /// no workspaces (like a backend that does not support them).
+    pub fn set_desktops(&self, current: u32, count: u32) {
+        self.state.lock().unwrap().desktops = Some(DesktopInfo { current, count });
+    }
+
     pub fn set_launch_fails(&self, fails: bool) {
         self.state.lock().unwrap().launch_fails = fails;
     }
@@ -248,6 +260,30 @@ impl Platform for MockPlatform {
         self.rec(Call::SetText(node.handle.clone(), text.to_string()));
         Ok(())
     }
+    fn desktops(&self) -> Result<DesktopInfo> {
+        self.state
+            .lock()
+            .unwrap()
+            .desktops
+            .ok_or_else(|| Error::Unsupported("the mock has no workspaces".into()))
+    }
+    fn switch_desktop(&self, index: u32) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        let d = s
+            .desktops
+            .as_mut()
+            .ok_or_else(|| Error::Unsupported("the mock has no workspaces".into()))?;
+        if index >= d.count {
+            return Err(Error::platform(format!("no workspace {index}")));
+        }
+        d.current = index;
+        s.calls.push(Call::Desktop(index));
+        Ok(())
+    }
+    fn window_op(&self, op: WindowOp) -> Result<()> {
+        self.rec(Call::Window(op));
+        Ok(())
+    }
     fn launch_app(&self, name: &str) -> Result<()> {
         if self.state.lock().unwrap().launch_fails {
             return Err(Error::platform(format!("no application named '{name}'")));
@@ -260,7 +296,7 @@ impl Platform for MockPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::action::{Action, MouseButton};
+    use crate::action::{Action, MouseButton, WindowOp};
     use crate::config::{SafetyConfig, SpeedProfile};
     use crate::executor::Executor;
     use crate::overlay::{NullOverlay, OverlayItem};
@@ -899,5 +935,149 @@ mod tests {
                 OverlayItem::Cursor { at: p(9, 9) },
             ]
         );
+    }
+
+    // ---- workspaces and windows -------------------------------------------------------------
+
+    fn win(id: u64, title: &str, class: &str, active: bool) -> WindowInfo {
+        WindowInfo {
+            id,
+            title: title.into(),
+            class: class.into(),
+            rect: Rect::new(0, 0, 10, 10),
+            active,
+        }
+    }
+
+    fn workspace(to: &str) -> Action {
+        Action::Workspace { to: to.into() }
+    }
+
+    fn window(op: WindowOp) -> Action {
+        Action::Window { op, title: None }
+    }
+
+    #[test]
+    fn workspaces_switch_next_previous_and_by_number() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_desktops(0, 3);
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let out = e.execute(&workspace("next")).unwrap();
+        assert!(out.message.unwrap().contains("workspace 2 of 3"));
+        e.execute(&workspace("3")).unwrap();
+        e.execute(&workspace("next")).unwrap(); // wraps to the first
+        e.execute(&workspace("previous")).unwrap(); // and back to the last
+        assert_eq!(
+            m.calls(),
+            vec![
+                Call::Desktop(1),
+                Call::Desktop(2),
+                Call::Desktop(0),
+                Call::Desktop(2)
+            ]
+        );
+        assert_eq!(m.desktops().unwrap().current, 2);
+    }
+
+    #[test]
+    fn workspace_errors_are_clear_and_change_nothing() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        // A backend without workspaces.
+        let err = e.execute(&workspace("next")).unwrap_err().to_string();
+        assert!(err.contains("no workspaces"), "{err}");
+        // One workspace: nothing to switch to.
+        m.set_desktops(0, 1);
+        assert!(e
+            .execute(&workspace("next"))
+            .unwrap_err()
+            .to_string()
+            .contains("only one"));
+        // Out of range / not understood.
+        m.set_desktops(0, 3);
+        for bad in ["4", "0", "sideways"] {
+            assert!(e.execute(&workspace(bad)).is_err(), "{bad}");
+        }
+        assert!(m.calls().is_empty());
+    }
+
+    #[test]
+    fn windows_are_focused_by_name_and_other_operations_reach_the_platform() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_windows(vec![
+            win(1, "Inbox - Mozilla Firefox", "firefox", true),
+            win(2, "Documents", "nemo", false),
+        ]);
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let out = e
+            .execute(&Action::Window {
+                op: WindowOp::Focus,
+                title: Some("documents".into()),
+            })
+            .unwrap();
+        assert!(out.message.unwrap().contains("Documents"));
+        assert_eq!(m.calls(), vec![Call::Focus(2)]);
+        let err = e
+            .execute(&Action::Window {
+                op: WindowOp::Focus,
+                title: Some("spotify".into()),
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no open window matches"), "{err}");
+        for op in [
+            WindowOp::Minimize,
+            WindowOp::Maximize,
+            WindowOp::Restore,
+            WindowOp::Fullscreen,
+            WindowOp::ExitFullscreen,
+            WindowOp::ShowDesktop,
+        ] {
+            e.execute(&window(op)).unwrap();
+        }
+        assert_eq!(m.calls().len(), 1 + 6);
+        // Focus needs a name.
+        assert!(e.execute(&window(WindowOp::Focus)).is_err());
+    }
+
+    #[test]
+    fn closing_a_window_asks_and_is_refused_without_an_answer() {
+        let m = Arc::new(MockPlatform::new(100, 100));
+        // The default confirmer says no.
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
+        let err = e.execute(&window(WindowOp::Close)).unwrap_err().to_string();
+        assert!(
+            err.contains("not confirmed") && err.contains("unsaved"),
+            "{err}"
+        );
+        assert!(m.calls().is_empty(), "nothing was closed");
+        // With a yes, it goes through.
+        let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest)
+            .with_confirmer(Arc::new(crate::executor::AutoConfirm));
+        e.execute(&window(WindowOp::Close)).unwrap();
+        assert_eq!(m.calls(), vec![Call::Window(WindowOp::Close)]);
+    }
+
+    #[test]
+    fn guide_and_dry_run_modes_never_switch_or_close() {
+        for mode in [
+            crate::config::InputMode::Guide,
+            crate::config::InputMode::Background,
+        ] {
+            let m = Arc::new(MockPlatform::new(100, 100));
+            m.set_desktops(0, 3);
+            let (e, _) = exec_in(&m, mode);
+            assert!(e.execute(&workspace("next")).is_err(), "{mode:?}");
+            assert!(e.execute(&window(WindowOp::Minimize)).is_err(), "{mode:?}");
+            assert!(m.calls().is_empty(), "{mode:?}");
+        }
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_desktops(0, 3);
+        let (e, _) = exec_in(&m, crate::config::InputMode::DryRun);
+        let out = e.execute(&workspace("next")).unwrap();
+        assert!(out.message.unwrap().to_lowercase().contains("would"));
+        e.execute(&window(WindowOp::Maximize)).unwrap();
+        assert!(m.calls().is_empty(), "a dry run changes nothing");
+        assert_eq!(m.desktops().unwrap().current, 0);
     }
 }

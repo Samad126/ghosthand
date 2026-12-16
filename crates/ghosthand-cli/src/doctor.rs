@@ -162,6 +162,22 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 ),
                 Err(e) => r.add(Level::Fail, "screen capture", e.to_string()),
             }
+            match p.desktops() {
+                Ok(d) => r.add(
+                    Level::Ok,
+                    "workspaces",
+                    format!(
+                        "{} workspaces, now on number {}: \"switch workspace\", \"workspace 2\" and the window commands work",
+                        d.count,
+                        d.current + 1
+                    ),
+                ),
+                Err(e) => r.add(
+                    Level::Warn,
+                    "workspaces",
+                    format!("{e}; workspace commands will not work, window and media commands may still"),
+                ),
+            }
             match p.monitors() {
                 Ok(m) if m.len() > 1 => r.add(
                     Level::Ok,

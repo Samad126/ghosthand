@@ -80,6 +80,8 @@ fn args_of(a: &Action) -> String {
             .map(|r| format!("{}×{} at {}, {}", r.width, r.height, r.x, r.y))
             .unwrap_or_default(),
         Action::FocusWindow { id } => format!("{id}"),
+        Action::Workspace { to } => to.clone(),
+        Action::Window { title, .. } => title.clone().unwrap_or_default(),
         Action::ClipboardSet { text } => format!("“{}”", clip(text, 40)),
         Action::OpenUrl { url } => clip(url, 60),
         _ => String::new(),

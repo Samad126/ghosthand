@@ -11,6 +11,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 struct Server {
     child: Child,
@@ -219,7 +220,7 @@ fn the_hotkey_fires_once_per_exact_press_on_real_x11() {
     use ghosthand_platform::watch::{spawn_hotkey, Chord};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    let Some(server) = start(95) else {
+    let Some(server) = start(91) else {
         eprintln!("Xephyr not available; skipping");
         return;
     };
@@ -263,7 +264,7 @@ fn the_hotkey_fires_once_per_exact_press_on_real_x11() {
 #[test]
 fn a_hotkey_on_a_key_the_layout_lacks_is_an_error_not_a_silent_failure() {
     use ghosthand_platform::watch::{spawn_hotkey, Chord};
-    let Some(server) = start(94) else {
+    let Some(server) = start(90) else {
         eprintln!("Xephyr not available; skipping");
         return;
     };
@@ -276,4 +277,185 @@ fn a_hotkey_on_a_key_the_layout_lacks_is_an_error_not_a_silent_failure() {
     if let Err(e) = r {
         assert!(e.to_string().contains("layout"), "{e}");
     } // (a layout that does have F24 is also fine)
+}
+
+// ---- workspaces and window operations ----------------------------------------------------------
+
+/// A stand-in window manager: it publishes the EWMH properties a real one does and receives the
+/// requests sent to the root window.
+struct FakeWm {
+    c: RustConnection,
+    root: u32,
+    app: u32,
+}
+
+impl FakeWm {
+    fn atom(&self, name: &str) -> u32 {
+        self.c
+            .intern_atom(false, name.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom
+    }
+
+    fn set(&self, name: &str, ty: AtomEnum, value: u32) {
+        let a = self.atom(name);
+        self.c
+            .change_property32(PropMode::REPLACE, self.root, a, ty, &[value])
+            .unwrap();
+        self.c.flush().unwrap();
+        self.c.get_input_focus().unwrap().reply().unwrap();
+    }
+
+    /// The next request addressed to the window manager: (window, message name, data).
+    fn next(&self) -> (u32, String, [u32; 5]) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(Some(Event::ClientMessage(m))) = self.c.poll_for_event() {
+                let name =
+                    String::from_utf8(self.c.get_atom_name(m.type_).unwrap().reply().unwrap().name)
+                        .unwrap();
+                return (m.window, name, m.data.as_data32());
+            }
+            assert!(
+                std::time::Instant::now() < end,
+                "no request reached the window manager"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn nothing_pending(&self) -> bool {
+        std::thread::sleep(Duration::from_millis(150));
+        matches!(self.c.poll_for_event(), Ok(None))
+    }
+}
+
+fn fake_wm(display: &str) -> FakeWm {
+    let (c, n) = RustConnection::connect(Some(display)).unwrap();
+    let root = c.setup().roots[n].root;
+    // Only a window manager may select this on the root window.
+    c.change_window_attributes(
+        root,
+        &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT),
+    )
+    .unwrap();
+    let app = c.generate_id().unwrap();
+    c.create_window(
+        0,
+        app,
+        root,
+        0,
+        0,
+        100,
+        100,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap();
+    c.flush().unwrap();
+    c.get_input_focus().unwrap().reply().unwrap();
+    FakeWm { c, root, app }
+}
+
+#[test]
+fn workspace_and_window_requests_reach_the_window_manager() {
+    use ghosthand_core::action::WindowOp;
+    let Some(server) = start(89) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let wm = fake_wm(&server.display);
+    let p = X11Platform::connect_display(Some(&server.display)).unwrap();
+
+    // No window manager has published its workspaces yet: a clear, specific error.
+    let e = p.desktops().unwrap_err().to_string();
+    assert!(e.contains("does not report its workspaces"), "{e}");
+
+    wm.set("_NET_NUMBER_OF_DESKTOPS", AtomEnum::CARDINAL, 4);
+    wm.set("_NET_CURRENT_DESKTOP", AtomEnum::CARDINAL, 1);
+    wm.set("_NET_SHOWING_DESKTOP", AtomEnum::CARDINAL, 0);
+    wm.set("_NET_ACTIVE_WINDOW", AtomEnum::WINDOW, wm.app);
+    let d = p.desktops().unwrap();
+    assert_eq!((d.current, d.count), (1, 4));
+
+    // Switching: a _NET_CURRENT_DESKTOP request for the right (0-based) workspace.
+    p.switch_desktop(3).unwrap();
+    let (win, name, data) = wm.next();
+    assert_eq!(
+        (win, name.as_str(), data[0]),
+        (wm.root, "_NET_CURRENT_DESKTOP", 3)
+    );
+    // The window manager obeys; Ghosthand sees the new workspace.
+    wm.set("_NET_CURRENT_DESKTOP", AtomEnum::CARDINAL, 3);
+    assert_eq!(p.desktops().unwrap().current, 3);
+    // A workspace that does not exist is refused without bothering the window manager.
+    assert!(p.switch_desktop(4).is_err());
+    assert!(wm.nothing_pending());
+
+    // Window operations act on the *active* window.
+    let max_v = wm.atom("_NET_WM_STATE_MAXIMIZED_VERT");
+    let max_h = wm.atom("_NET_WM_STATE_MAXIMIZED_HORZ");
+    let full = wm.atom("_NET_WM_STATE_FULLSCREEN");
+
+    p.window_op(WindowOp::Minimize).unwrap();
+    let (win, name, data) = wm.next();
+    assert_eq!(
+        (win, name.as_str(), data[0]),
+        (wm.app, "WM_CHANGE_STATE", 3)
+    );
+
+    p.window_op(WindowOp::Maximize).unwrap();
+    let (win, name, data) = wm.next();
+    assert_eq!((win, name.as_str()), (wm.app, "_NET_WM_STATE"));
+    assert_eq!(&data[..3], &[1, max_v, max_h], "add maximized");
+
+    p.window_op(WindowOp::Fullscreen).unwrap();
+    let (_, _, data) = wm.next();
+    assert_eq!(&data[..3], &[1, full, 0], "add fullscreen");
+    p.window_op(WindowOp::ExitFullscreen).unwrap();
+    let (_, _, data) = wm.next();
+    assert_eq!(&data[..3], &[0, full, 0], "remove fullscreen");
+
+    p.window_op(WindowOp::Restore).unwrap();
+    let (_, _, a) = wm.next();
+    let (_, _, b) = wm.next();
+    assert_eq!(&a[..3], &[0, max_v, max_h], "remove maximized");
+    assert_eq!(&b[..3], &[0, full, 0], "and fullscreen");
+
+    p.window_op(WindowOp::Close).unwrap();
+    let (win, name, _) = wm.next();
+    assert_eq!((win, name.as_str()), (wm.app, "_NET_CLOSE_WINDOW"));
+
+    // Show desktop toggles: on, and once the window manager reports it, off again.
+    p.window_op(WindowOp::ShowDesktop).unwrap();
+    let (win, name, data) = wm.next();
+    assert_eq!(
+        (win, name.as_str(), data[0]),
+        (wm.root, "_NET_SHOWING_DESKTOP", 1)
+    );
+    wm.set("_NET_SHOWING_DESKTOP", AtomEnum::CARDINAL, 1);
+    p.window_op(WindowOp::ShowDesktop).unwrap();
+    let (_, _, data) = wm.next();
+    assert_eq!(data[0], 0, "second time brings the windows back");
+
+    // Focus by name is the executor's job; asking the platform directly is an error.
+    assert!(p.window_op(WindowOp::Focus).is_err());
+}
+
+#[test]
+fn window_operations_without_an_active_window_say_so() {
+    use ghosthand_core::action::WindowOp;
+    let Some(server) = start(88) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let wm = fake_wm(&server.display);
+    let p = X11Platform::connect_display(Some(&server.display)).unwrap();
+    let e = p.window_op(WindowOp::Maximize).unwrap_err().to_string();
+    assert!(e.contains("no active window"), "{e}");
+    assert!(wm.nothing_pending(), "nothing was sent");
 }

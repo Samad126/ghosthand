@@ -311,7 +311,7 @@ pub fn spec() -> Value {
 
     let object = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
     let action = json!({
-        "description": "Tagged by `type`: mouse_move, click, drag, scroll, type, key, wait, screenshot, cursor_position, list_windows, focus_window, clipboard_get, clipboard_set, open_url, annotate, clear_overlay, done",
+        "description": "Tagged by `type`: mouse_move, click, drag, scroll, type, key, wait, screenshot, cursor_position, list_windows, focus_window, workspace (to: next | previous | 1-based number), window (op: focus | minimize | maximize | restore | fullscreen | exit_fullscreen | show_desktop | close; focus takes title), clipboard_get, clipboard_set, open_url, annotate, clear_overlay, done",
         "type": "object",
         "required": ["type"],
         "properties": {"type": {"type": "string"}},

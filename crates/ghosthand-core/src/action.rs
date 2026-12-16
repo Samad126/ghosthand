@@ -18,6 +18,26 @@ fn one() -> u32 {
     1
 }
 
+/// What [`Action::Window`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowOp {
+    /// Bring the window whose title or application name contains `title` to the front.
+    Focus,
+    /// Minimize the active window.
+    Minimize,
+    /// Maximize the active window.
+    Maximize,
+    /// Undo maximize / minimize / fullscreen of the active window.
+    Restore,
+    Fullscreen,
+    ExitFullscreen,
+    /// Minimize everything to show the desktop (or bring the windows back).
+    ShowDesktop,
+    /// Close the active window. Always asks the user first: unsaved work can be lost.
+    Close,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
@@ -103,6 +123,19 @@ pub enum Action {
     Launch {
         name: String,
     },
+    /// Switch workspace (virtual desktop): `next`, `previous` (both wrap around) or a 1-based
+    /// number such as `2`.
+    Workspace {
+        to: String,
+    },
+    /// Manage windows: focus one by name, or minimize / maximize / restore / fullscreen the
+    /// active one, show the desktop, or close the active window (always asks first).
+    Window {
+        op: WindowOp,
+        /// With `focus`: part of the window's title or application name.
+        #[serde(default)]
+        title: Option<String>,
+    },
     /// Draw something on the overlay.
     Annotate {
         item: OverlayItem,
@@ -136,6 +169,8 @@ impl Action {
             Action::ClipboardSet { .. } => "clipboard_set",
             Action::OpenUrl { .. } => "open_url",
             Action::Launch { .. } => "launch",
+            Action::Workspace { .. } => "workspace",
+            Action::Window { .. } => "window",
             Action::PressControl { .. } => "press_control",
             Action::Point { .. } => "point",
             Action::SetText { .. } => "set_text",
@@ -215,6 +250,20 @@ impl Action {
             Action::ClipboardSet { .. } => "replace the clipboard text".into(),
             Action::OpenUrl { url } => format!("open {}", clip(url)),
             Action::Launch { name } => format!("start {}", clip(name)),
+            Action::Workspace { to } => format!("switch to workspace {}", clip(to)),
+            Action::Window { op, title } => match (op, title.as_deref()) {
+                (WindowOp::Focus, Some(t)) => {
+                    format!("bring the window “{}” to the front", clip(t))
+                }
+                (WindowOp::Focus, None) => "bring a window to the front".into(),
+                (WindowOp::Minimize, _) => "minimize the active window".into(),
+                (WindowOp::Maximize, _) => "maximize the active window".into(),
+                (WindowOp::Restore, _) => "restore the active window".into(),
+                (WindowOp::Fullscreen, _) => "make the active window fullscreen".into(),
+                (WindowOp::ExitFullscreen, _) => "leave fullscreen".into(),
+                (WindowOp::ShowDesktop, _) => "show the desktop".into(),
+                (WindowOp::Close, _) => "close the active window".into(),
+            },
             Action::FocusWindow { id } => format!("bring window {id} to the front"),
             Action::PressControl { n } => format!("press control #{n}"),
             Action::SetText { n, .. } => format!("set the text of control #{n}"),
@@ -283,6 +332,26 @@ mod tests {
             }
         );
         assert_eq!(a.name(), "click");
+    }
+
+    #[test]
+    fn workspace_and_window_actions_roundtrip_and_describe() {
+        let a: Action = serde_json::from_str(r#"{"type":"workspace","to":"next"}"#).unwrap();
+        assert_eq!(a, Action::Workspace { to: "next".into() });
+        assert_eq!((a.name(), a.is_mutating()), ("workspace", true));
+        let w: Action =
+            serde_json::from_str(r#"{"type":"window","op":"focus","title":"firefox"}"#).unwrap();
+        assert_eq!(
+            w,
+            Action::Window {
+                op: WindowOp::Focus,
+                title: Some("firefox".into())
+            }
+        );
+        let m: Action = serde_json::from_str(r#"{"type":"window","op":"maximize"}"#).unwrap();
+        assert_eq!(m.describe(), "maximize the active window");
+        assert!(w.describe().contains("firefox"));
+        assert!(serde_json::from_str::<Action>(r#"{"type":"window","op":"explode"}"#).is_err());
     }
 
     #[test]

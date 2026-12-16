@@ -912,6 +912,8 @@ impl Runner {
                         | "clipboard_set"
                         | "open_url"
                         | "focus_window"
+                        | "workspace"
+                        | "window"
                         | "press_control"
                         | "set_text"
                 )
@@ -927,6 +929,8 @@ impl Runner {
                         | "key"
                         | "clipboard_set"
                         | "focus_window"
+                        | "workspace"
+                        | "window"
                         | "point"
                 )
             }),
@@ -1198,6 +1202,22 @@ fn describe(a: &Action) -> String {
         Action::Screenshot { .. } => "Looking at the screen".into(),
         Action::OpenUrl { .. } => "Opening a link".into(),
         Action::Launch { name } => format!("Opening {}", tail(name, 40)),
+        Action::Workspace { to } => match to.as_str() {
+            "next" | "previous" => format!("Switching to the {to} workspace"),
+            n => format!("Switching to workspace {n}"),
+        },
+        Action::Window { op, title } => match (op, title.as_deref()) {
+            (ghosthand_core::action::WindowOp::Focus, Some(t)) => {
+                format!("Switching to {}", tail(t, 40))
+            }
+            _ => {
+                let d = a.describe();
+                let mut c = d.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                    .unwrap_or(d)
+            }
+        },
         Action::Point { label: Some(l), .. } => format!("Pointing: {}", tail(l, 40)),
         Action::Point { .. } => "Pointing".into(),
         other => other.name().replace('_', " "),

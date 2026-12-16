@@ -33,6 +33,14 @@ pub fn keysym_for_name(name: &str) -> Option<u32> {
         "alt" | "option" | "opt" | "alt_l" => 0xffe9,
         "altgr" | "alt_r" | "iso_level3_shift" => 0xfe03,
         "super" | "meta" | "cmd" | "command" | "win" | "windows" | "super_l" => 0xffeb,
+        // Media keys (XF86 keysyms), by their X names and by plain names.
+        "xf86audioraisevolume" | "volume_up" | "volumeup" => 0x1008_ff13,
+        "xf86audiolowervolume" | "volume_down" | "volumedown" => 0x1008_ff11,
+        "xf86audiomute" | "mute" | "volume_mute" => 0x1008_ff12,
+        "xf86audioplay" | "play_pause" | "playpause" | "media_play" => 0x1008_ff14,
+        "xf86audionext" | "next_track" | "media_next" => 0x1008_ff17,
+        "xf86audioprev" | "previous_track" | "prev_track" | "media_prev" => 0x1008_ff16,
+        "xf86audiostop" | "media_stop" => 0x1008_ff15,
         s if s.starts_with('f') && s.len() <= 3 => {
             let n: u32 = s[1..].parse().ok()?;
             if (1..=24).contains(&n) {
