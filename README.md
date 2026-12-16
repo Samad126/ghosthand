@@ -204,6 +204,21 @@ The model can then call `press_control {n: 2}` or `set_text {n: 3, text: "…"}`
 
 After a batch of actions Ghosthand waits for the screen to **settle**: the speed profile's short pause, then tiny captures every ~60 ms until two in a row match (one in `fastest`), capped by `agent.settle_max_ms`. A menu or page is shown finished instead of half drawn, and a static screen costs only a couple of polls. Constantly animating screens (video) simply hit the cap. The screenshot carries a faint **coordinate grid** with labelled lines (`agent.grid`, `agent.grid_step`; off with `grid = false`), which makes first-try clicks more accurate; the grid is added only to the picture sent to the model, never to change detection or to frames shown in the UI. Only the newest `agent.keep_images` screenshots stay in the conversation, so requests stay small.
 
+## Screen sampler
+
+Ghosthand cannot stream video to a model: provider APIs take one image per request. What it can do cheaply is keep **one recent frame** ready while you talk. With `agent.sampler = true`, speaking wakes a background sampler that captures the screen area it would work on at most `agent.fps` times a second (default 1, never more than 10), keeps one redacted, downscaled frame in memory plus whether the screen changed since the previous one, and goes back to sleep after 30 seconds without speech. Nothing is written to disk, and blackout regions and blocked windows are redacted exactly as for the model.
+
+It is used in two small ways: the **first** screenshot of a task reuses the sample if it is under 300 ms old (every later screenshot is captured fresh, because by then the agent's own actions have made an older frame stale), and the model is told when "the screen was changing while the user was speaking". On a development machine a release-build capture plus downscale is about 35 ms (`ghosthand bench`), so reuse saves at most that, and only when the sample happens to be that fresh at the default 1 fps. Treat it as a way to make the model aware of recent change, not as a speed-up. It is off by default because it captures the screen in the background whenever you speak.
+
+## Ignoring background talk
+
+By default every clear utterance is a request. With `voice.ignore_unaddressed = true`, speech that is not meant for Ghosthand (remarks to other people, thinking aloud) is dropped and shown as `(not for me, ignored: …)`. The judge is the `[decider]`:
+
+* `heuristic` (default): offline rules, instant. Calling it by name (`voice.wake_words`, default `ghosthand`), a command it understands, a request opener ("can you…", "please…") or a leading action verb means yes; chatter ("yeah I told him…", "hmm okay") means no; anything else is *unsure* and is **acted on**, because ignoring a real request is worse than answering a stray remark.
+* `provider`: asks a model (`decider.model`, ideally a small fast one, through the same provider settings) to call an `answer` tool with a hard `decider.timeout_ms` (800). On a timeout, an error or an unreadable answer it falls back to the rules, so it can never stall the voice loop for longer than the timeout. Only the text of the speech is sent, never a screenshot.
+
+"stop", "pause" and your cancel words are always handled first, so they work whether or not filtering is on. With filtering on, `--early` does not start a task from the first words of a sentence.
+
 ## Latency log, `replay` and `bench`
 
 Where does the time go? Turn on `agent.latency_log = true` (or pass `--latency-log`) and every action records six clocks, in milliseconds, to `~/.local/state/ghosthand/runs/<session>.jsonl` (override with `agent.latency_log_dir`):
@@ -264,6 +279,8 @@ a11y = true                   # give the model a numbered list of the focused ap
 a11y_max_controls = 120       # most controls listed per screenshot
 latency_log = false           # write per-action timings to a local JSONL file (see `ghosthand replay`)
 mode = "drive"                # drive | dry_run | guide | background (see "Modes")
+sampler = false               # keep a recent frame ready while you speak (see "Screen sampler")
+fps = 1.0                     # how often the sampler looks while awake (at most 10)
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]
@@ -275,6 +292,11 @@ blackout_regions = []
 
 [voice]
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
+ignore_unaddressed = false    # skip speech that is not meant for Ghosthand (see "Ignoring background talk")
+
+[decider]
+kind = "heuristic"            # heuristic (offline rules) | provider (ask a small, fast model)
+# model = "..."; timeout_ms = 800
 ```
 
 ## Architecture
@@ -298,6 +320,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 ## Honest limitations
 
 * **Linux / X11 (and XWayland) only for now.** macOS and Windows backends are not written; they plug in behind the same `Platform` trait. Pure-Wayland sessions are not supported (`doctor` says so).
+* **The screen sampler is not video either.** It is one frame a second at most, only while you speak, and it makes little difference to speed (see above).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **No echo cancellation.** Barge-in raises a threshold and the echo filter compares words, which helps but is not acoustic echo cancellation: on laptop speakers Ghosthand can still interrupt itself or miss you. Use headphones for hands-free barge-in, or keep `voice.barge_in = "off"`. Sentences are spoken in order as they complete; synthesising the next one while the current one plays is not done.
 * **Voice is speech-to-text based**, not a native audio model. Spoken replies are a separate text-to-speech step (see below), not native audio output, so there is a short delay between the answer and the voice.

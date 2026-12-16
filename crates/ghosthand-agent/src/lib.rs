@@ -7,10 +7,12 @@
 
 mod coords;
 mod history;
+mod sampler;
 mod session;
 
 pub use coords::Scale;
 pub use history::{prune_images, push_user};
+pub use sampler::{Sample, Sampler};
 pub use session::{Session, SessionResult};
 
 use futures::StreamExt;
@@ -63,6 +65,8 @@ pub struct Agent {
     confirmer: Arc<dyn Confirmer>,
     /// What "again" can repeat; shared by every session this agent starts.
     instant: Arc<std::sync::Mutex<InstantMemory>>,
+    /// Keeps a recent frame ready while the user speaks (`agent.sampler`).
+    sampler: Option<Sampler>,
 }
 
 impl Agent {
@@ -71,6 +75,14 @@ impl Agent {
         provider: Arc<dyn ModelProvider>,
         config: Config,
     ) -> Self {
+        let sampler = config.agent.sampler.then(|| {
+            let ex = Executor::new(
+                platform.clone(),
+                Arc::new(NullOverlay),
+                SafetyPolicy::new(config.safety.clone()),
+            );
+            Sampler::new(Arc::new(ex), config.agent.fps, config.agent.max_image_side)
+        });
         Self {
             platform,
             overlay: Arc::new(NullOverlay),
@@ -78,7 +90,33 @@ impl Agent {
             config,
             confirmer: Arc::new(DenyUnconfirmed),
             instant: Arc::new(std::sync::Mutex::new(InstantMemory::new())),
+            sampler,
         }
+    }
+
+    /// The user is speaking (or about to ask for something): wake the screen sampler, if it is
+    /// enabled, so a recent frame is ready. Cheap and safe to call often.
+    pub fn note_activity(&self) {
+        let Some(s) = &self.sampler else { return };
+        // Watch the area a session started now would look at.
+        if let Ok(mons) = self.platform.monitors() {
+            if !mons.is_empty() {
+                let choice = self
+                    .config
+                    .agent
+                    .monitor
+                    .parse()
+                    .unwrap_or(MonitorChoice::Pointer);
+                let pointer = self.platform.cursor_position().ok();
+                let view = match monitors::resolve(choice, &mons, pointer) {
+                    Some(i) => mons.iter().find(|m| m.index == i).map(|m| m.rect),
+                    None => None,
+                }
+                .unwrap_or_else(|| monitors::bounding(&mons));
+                s.set_view(view);
+            }
+        }
+        s.note_activity();
     }
 
     pub fn with_overlay(mut self, overlay: Arc<dyn Overlay>) -> Self {
@@ -143,6 +181,8 @@ impl Agent {
             instant: self.instant.clone(),
             allow_instant: !opts.no_instant,
             a11y_on: false,
+            sampler: self.sampler.clone(),
+            sample_ok: false,
             latency: self
                 .config
                 .agent
@@ -215,6 +255,10 @@ struct Runner {
     allow_instant: bool,
     /// The platform can list controls and the config allows it.
     a11y_on: bool,
+    /// A recent frame kept by the screen sampler, usable for the very first screenshot only
+    /// (afterwards the agent's own actions make any older frame stale).
+    sampler: Option<Sampler>,
+    sample_ok: bool,
     /// Latency accounting (see `ghosthand_core::timing`).
     latency: Option<LatencyLog>,
     session_id: String,
@@ -362,11 +406,25 @@ impl Runner {
         // The grid labels are screenshot coordinates, so they only make sense on whole-view
         // images (crops have their own origin). Change detection uses the plain frame.
         let with_grid = grid.filter(|_| whole_view);
+        // Only the first screenshot may come from the sampler, and only if it is very fresh.
+        let reuse = std::mem::take(&mut self.sample_ok) && whole_view;
+        let sample = reuse
+            .then(|| {
+                self.sampler
+                    .as_ref()
+                    .and_then(|s| s.fresh(self.view, std::time::Duration::from_millis(300)))
+            })
+            .flatten();
         let (img, plain_img, shown, real) = self
             .blocking(move |ex| {
-                let frame = ex.capture(region)?;
-                let real = (frame.width, frame.height);
-                let shown = frame.downscale(max_side);
+                let (shown, real) = match sample {
+                    Some(s) => (s.shown, s.real),
+                    None => {
+                        let frame = ex.capture(region)?;
+                        let real = (frame.width, frame.height);
+                        (frame.downscale(max_side), real)
+                    }
+                };
                 let (img, plain_img) = match with_grid {
                     Some(step) => {
                         let mut g = shown.clone();
@@ -435,6 +493,9 @@ impl Runner {
             None => monitors::bounding(&mons),
         };
         self.monitors = mons;
+        if let Some(s) = &self.sampler {
+            s.set_view(self.view);
+        }
         // Keep the top bar on the monitor we are working on (the primary one when viewing all).
         let focus = self
             .active
@@ -784,8 +845,17 @@ impl Runner {
             return r;
         }
         self.update_view(true).await;
+        self.sample_ok = true;
         let (img, _, real) = self.observe(None).await?;
+        self.sample_ok = false;
         let mut note = self.monitor_note();
+        if self
+            .sampler
+            .as_ref()
+            .is_some_and(|s| s.changed_within(std::time::Duration::from_secs(8)))
+        {
+            note.push_str(" The screen was changing while the user was speaking, so it may differ from what they were looking at when they asked.");
+        }
         if self.cfg.agent.grid {
             note.push_str(&format!(
                 " A faint grid is drawn on screenshots, a line every {} pixels, labelled with its coordinate (x across the top, y down the left); use it to place clicks precisely.",

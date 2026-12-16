@@ -272,6 +272,38 @@ impl ModelProvider for NoModel {
 }
 
 /// Build the model; on failure return a disabled provider plus the reason.
+/// The decider for `voice.ignore_unaddressed`: the offline rules, or (with `decider.kind =
+/// "provider"`) a model that falls back to the rules on a timeout. `None` when the feature is off.
+pub fn build_decider(
+    cfg: &Config,
+    m: &ModelOpts,
+) -> Option<Arc<dyn ghosthand_core::decide::Decider>> {
+    use ghosthand_core::config::DeciderKind;
+    use ghosthand_core::decide::{HeuristicDecider, ModelDecider};
+    if !cfg.voice.ignore_unaddressed {
+        return None;
+    }
+    let rules = HeuristicDecider::new(cfg.voice.wake_words.clone());
+    if cfg.decider.kind == DeciderKind::Heuristic {
+        return Some(Arc::new(rules));
+    }
+    let mut c = cfg.clone();
+    if cfg.decider.model.is_some() {
+        c.provider.model = cfg.decider.model.clone();
+    }
+    match build_model(&c, m) {
+        Ok(model) => Some(Arc::new(ModelDecider::new(
+            model,
+            rules,
+            std::time::Duration::from_millis(cfg.decider.timeout_ms.max(50)),
+        ))),
+        Err(e) => {
+            eprintln!("note: decision model unavailable ({e}); using the offline rules");
+            Some(Arc::new(rules))
+        }
+    }
+}
+
 pub fn build_model_lenient(
     cfg: &Config,
     m: &ModelOpts,

@@ -197,8 +197,11 @@ pub struct AgentConfig {
     /// Multiplier on mouse travel speed (2.0 = twice as fast, 0 = teleport).
     pub mouse_speed: f32,
     pub max_steps: u32,
-    /// Frame sampling rate for live mode.
+    /// Samples per second while the screen sampler is awake (see `sampler`).
     pub fps: f32,
+    /// Keep a recent frame ready while the user speaks (the screen sampler). Off by default: it
+    /// captures the screen in the background (in memory only) whenever you talk.
+    pub sampler: bool,
     /// Longest side of frames sent to the model.
     pub max_image_side: u32,
     pub jpeg_quality: u8,
@@ -237,7 +240,8 @@ impl Default for AgentConfig {
             speed: SpeedProfile::Default,
             mouse_speed: 1.0,
             max_steps: 60,
-            fps: 2.0,
+            fps: 1.0,
+            sampler: false,
             max_image_side: 1280,
             jpeg_quality: 70,
             show_overlay: true,
@@ -408,6 +412,12 @@ pub struct VoiceConfig {
     pub echo_overlap: f32,
     /// Speak the model's commentary sentence by sentence while it streams, not only the answer.
     pub narrate: bool,
+    /// Ignore speech that is not addressed to Ghosthand (remarks to other people, thinking aloud),
+    /// judged by the `[decider]`. Off by default: every clear utterance is a request. With it on,
+    /// a request is not started from the first words of a sentence (`--early` is not used).
+    pub ignore_unaddressed: bool,
+    /// Names that always mean "this is for you".
+    pub wake_words: Vec<String>,
     /// Extra single words or phrases that stop the running task (besides "stop", "cancel", …).
     pub cancel_words: Vec<String>,
 }
@@ -437,6 +447,8 @@ impl Default for VoiceConfig {
             barge_in_factor: 2.5,
             echo_overlap: 0.6,
             narrate: false,
+            ignore_unaddressed: false,
+            wake_words: vec!["ghosthand".into()],
             cancel_words: ["halt", "stopp", "abbrechen", "iptal", "dur", "durdur"]
                 .iter()
                 .map(|s| s.to_string())
@@ -504,9 +516,42 @@ impl VoiceConfig {
     }
 }
 
+/// Which decider answers quick yes/no questions such as "is this speech for me?".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeciderKind {
+    /// Offline rules (instant, no network).
+    #[default]
+    Heuristic,
+    /// Ask a model (`[provider]` with `decider.model` if set), falling back to the rules on a
+    /// timeout or an unreadable answer.
+    Provider,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeciderConfig {
+    pub kind: DeciderKind,
+    /// Model to ask, ideally a small fast one (default: the provider's own model).
+    pub model: Option<String>,
+    /// Give up on the model after this long and use the rules.
+    pub timeout_ms: u64,
+}
+
+impl Default for DeciderConfig {
+    fn default() -> Self {
+        Self {
+            kind: DeciderKind::Heuristic,
+            model: None,
+            timeout_ms: 800,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub decider: DeciderConfig,
     pub voice: VoiceConfig,
     pub provider: ProviderConfig,
     pub agent: AgentConfig,
