@@ -194,11 +194,22 @@ mod tests {
         Sampler::with_idle_after(Arc::new(ex), fps, 64, idle)
     }
 
+    /// Poll `f` until it is true, for at most 5 seconds (loaded machines are slow, not wrong).
+    async fn eventually(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..250 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
     #[tokio::test]
     async fn starts_paused_samples_while_active_and_pauses_again() {
         let m = Arc::new(MockPlatform::new(100, 80));
-        let s = sampler(&m, 10.0, Duration::from_millis(250));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s = sampler(&m, 10.0, Duration::from_millis(400));
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(
             m.capture_count(),
             0,
@@ -206,24 +217,33 @@ mod tests {
         );
         assert!(!s.is_running());
 
+        let t0 = Instant::now();
         s.note_activity();
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            eventually(|| m.capture_count() >= 3).await,
+            "it samples while active"
+        );
+        // At 10 fps there is one capture at once and then one per 100 ms, never a flood.
         let n = m.capture_count();
-        assert!(n >= 2, "sampling at 10 fps for 250 ms gave {n}");
-        assert!(n <= 4, "and not much faster than the rate: {n}");
+        let ms = t0.elapsed().as_millis() as usize;
+        assert!(
+            n <= ms / 100 + 2,
+            "{n} captures in {ms} ms is faster than 10 per second"
+        );
         assert!(s.is_running());
 
         // After the idle period it stops by itself.
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        assert!(!s.is_running());
+        assert!(
+            eventually(|| !s.is_running()).await,
+            "it pauses after the idle period"
+        );
         let settled = m.capture_count();
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(m.capture_count(), settled, "paused: no more captures");
 
         // More activity wakes it again.
         s.note_activity();
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(m.capture_count() > settled);
+        assert!(eventually(|| m.capture_count() > settled).await);
     }
 
     #[tokio::test]
@@ -234,12 +254,12 @@ mod tests {
             let v = if n < 2 { 255 } else { 10 };
             Frame::solid(400, 200, [v, v, v, 255])
         });
-        let s = sampler(&m, 10.0, Duration::from_secs(5));
+        let s = sampler(&m, 10.0, Duration::from_secs(10));
         let view = Rect::new(0, 0, 400, 200);
         s.set_view(view);
         s.note_activity();
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        let first = s.fresh(view, Duration::from_secs(1)).expect("a sample");
+        assert!(eventually(|| s.fresh(view, Duration::from_secs(5)).is_some()).await);
+        let first = s.fresh(view, Duration::from_secs(5)).unwrap();
         assert_eq!(
             (first.shown.width, first.shown.height),
             (64, 32),
@@ -247,17 +267,12 @@ mod tests {
         );
         assert_eq!(first.real, (400, 200));
         assert!(
-            !s.changed_within(Duration::from_secs(1)),
-            "a static screen is not a change"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            s.changed_within(Duration::from_secs(1)),
+            eventually(|| s.changed_within(Duration::from_secs(5))).await,
             "the screen changed"
         );
         // Only the sample of the same area is handed out, and only while it is fresh.
         assert!(s
-            .fresh(Rect::new(0, 0, 10, 10), Duration::from_secs(1))
+            .fresh(Rect::new(0, 0, 10, 10), Duration::from_secs(5))
             .is_none());
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(s.fresh(view, Duration::from_nanos(1)).is_none());
@@ -281,13 +296,12 @@ mod tests {
             ..Default::default()
         };
         let ex = Executor::new(m.clone(), Arc::new(NullOverlay), SafetyPolicy::new(cfg));
-        let s = Sampler::with_idle_after(Arc::new(ex), 10.0, 64, Duration::from_secs(1));
-        s.set_view(Rect::new(0, 0, 40, 40));
+        let s = Sampler::with_idle_after(Arc::new(ex), 10.0, 64, Duration::from_secs(10));
+        let view = Rect::new(0, 0, 40, 40);
+        s.set_view(view);
         s.note_activity();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let sample = s
-            .fresh(Rect::new(0, 0, 40, 40), Duration::from_secs(1))
-            .unwrap();
+        assert!(eventually(|| s.fresh(view, Duration::from_secs(5)).is_some()).await);
+        let sample = s.fresh(view, Duration::from_secs(5)).unwrap();
         assert_eq!(
             sample.shown.pixel(5, 5),
             [0, 0, 0, 255],

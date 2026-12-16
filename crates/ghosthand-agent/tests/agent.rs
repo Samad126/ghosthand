@@ -1416,6 +1416,17 @@ async fn instant_commands_respect_the_mode_too() {
     assert!(input_calls(&mock).is_empty());
 }
 
+/// Poll until `f` holds, for at most 5 seconds: a loaded machine is slow, not wrong.
+async fn eventually(mut f: impl FnMut() -> bool) -> bool {
+    for _ in 0..250 {
+        if f() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
 fn sampler_agent(mock: &Arc<MockPlatform>, provider: Arc<dyn ModelProvider>) -> Agent {
     let mut cfg = fast_config();
     cfg.agent.sampler = true;
@@ -1441,7 +1452,8 @@ async fn a_fresh_sample_serves_the_first_screenshot_and_later_ones_are_always_ca
     let inner = p.inner.clone();
     let a = sampler_agent(&mock, Arc::new(p));
     a.note_activity(); // the user starts talking: one sample is taken at once
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(eventually(|| mock.capture_count() >= 1).await);
+    // (At 0.5 fps the next sample is two seconds away.)
     assert_eq!(mock.capture_count(), 1);
     let s = a.start("look around", StartOptions::default());
     assert_eq!(finish(&s).await.state, SessionState::Finished);
@@ -1489,7 +1501,10 @@ async fn the_model_is_told_when_the_screen_changed_while_the_user_spoke() {
     cfg.agent.fps = 20.0;
     let a = Agent::new(mock.clone(), provider.clone(), cfg);
     a.note_activity();
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // Wait until the sampler has seen the screen change (the generator flips after one capture).
+    let m3 = mock.clone();
+    assert!(eventually(|| m3.capture_count() >= 3).await);
+    tokio::time::sleep(Duration::from_millis(120)).await;
     finish(&a.start("what is that", StartOptions::default())).await;
     let first = texts(&provider.requests()[0].messages[0]);
     assert!(

@@ -828,3 +828,175 @@ fn listen_flags_are_validated_before_the_microphone_is_touched() {
         assert!(help.contains(flag), "{flag} missing from listen --help");
     }
 }
+
+fn with_runtime<'a>(c: &'a mut Command, dir: &Path) -> &'a mut Command {
+    c.env("XDG_RUNTIME_DIR", dir)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn up_is_one_findable_instance_that_down_stops() {
+    let rt = tempfile::tempdir().unwrap();
+    let cli = |args: &[&str]| {
+        let mut c = bin();
+        with_runtime(&mut c, rt.path()).args(args);
+        c.output().unwrap()
+    };
+    let out = cli(&["status"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("not running"));
+    // Nothing to stop yet, and the error says what to do.
+    let out = cli(&["stop"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ghosthand up"));
+
+    let mut c = bin();
+    with_runtime(&mut c, rt.path()).args([
+        "--platform",
+        "mock",
+        "up",
+        "--provider",
+        "mock",
+        "--no-overlay",
+    ]);
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let url = read_line_with_prefix(&mut child, "listening on");
+    let mut guard = Kill(child);
+
+    // Found by `status`, which hides the token unless asked.
+    let out = cli(&["status"]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains(&url) && text.contains("pid"), "{text}");
+    assert!(!text.contains("token"), "{text}");
+    let out = cli(&["status", "--show-token"]);
+    let token = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("token").map(|t| t.trim().to_string()))
+        .expect("a token line");
+    assert!(token.len() >= 32);
+
+    // The state is private to the user.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let state = rt.path().join("ghosthand/state.json");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&state), 0o600);
+        assert_eq!(mode(&rt.path().join("ghosthand")), 0o700);
+    }
+
+    // A second `up` does not start another one: it finds the first and exits successfully.
+    let started = std::time::Instant::now();
+    let out = cli(&[
+        "--platform",
+        "mock",
+        "up",
+        "--provider",
+        "mock",
+        "--no-overlay",
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("already running") && text.contains(&url),
+        "{text}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+
+    // The advertised address and token really work, and `stop` finds the instance by itself.
+    let c = ghosthand_sdk::Client::new(url.clone(), token);
+    assert!(c.health().await.unwrap());
+    let out = cli(&["stop"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no running sessions"));
+
+    // `down` ends it gracefully and cleans up.
+    let out = cli(&["down"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("stopped"));
+    assert!(!rt.path().join("ghosthand/state.json").exists());
+    assert_eq!(cli(&["status"]).status.code(), Some(1));
+    let status = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            guard.0.try_wait().unwrap()
+        })
+        .expect("the instance exited");
+    assert!(
+        status.success(),
+        "a graceful stop exits cleanly: {status:?}"
+    );
+    // And a new one can start in its place.
+    assert_eq!(cli(&["down"]).status.code(), Some(0));
+}
+
+#[test]
+fn a_failed_start_does_not_leave_a_phantom_instance() {
+    let rt = tempfile::tempdir().unwrap();
+    let cfg = rt.path().join("c.toml");
+    std::fs::write(
+        &cfg,
+        "[voice]\nstt = \"mock\"\nmic_command = \"definitely-not-a-recorder\"\n",
+    )
+    .unwrap();
+    let mut c = bin();
+    let out = with_runtime(&mut c, rt.path())
+        .args(["--platform", "mock", "--config"])
+        .arg(&cfg)
+        .args(["up", "--provider", "mock", "--no-overlay", "--listen"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let mut s = bin();
+    let out = with_runtime(&mut s, rt.path())
+        .arg("status")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "nothing is running after the failed start"
+    );
+}
+
+#[test]
+fn start_at_login_is_a_removable_xdg_entry() {
+    let cfg = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let mut c = bin();
+        c.env("XDG_CONFIG_HOME", cfg.path()).args(args);
+        c.output().unwrap()
+    };
+    let entry = cfg.path().join("autostart/ghosthand.desktop");
+    assert_eq!(run(&["autostart", "status"]).status.code(), Some(1));
+    let out = run(&["autostart", "enable", "--bind", "127.0.0.1:0"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&entry).unwrap();
+    assert!(
+        text.contains("[Desktop Entry]") && text.contains(" up --bind 127.0.0.1:0"),
+        "{text}"
+    );
+    assert!(text.contains(env!("CARGO_BIN_EXE_ghosthand")), "{text}");
+    assert_eq!(run(&["autostart", "status"]).status.code(), Some(0));
+    assert!(run(&["autostart", "disable"]).status.success());
+    assert!(!entry.exists());
+    assert!(
+        String::from_utf8_lossy(&run(&["autostart", "disable"]).stdout).contains("not enabled")
+    );
+}

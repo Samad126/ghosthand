@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Samad126/ghosthand"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [workspace.dependencies]
 ghosthand-core = { path = "crates/ghosthand-core", version = "0.1.0" }
