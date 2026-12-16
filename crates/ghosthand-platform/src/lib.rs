@@ -6,6 +6,8 @@ pub mod a11y;
 pub mod apps;
 pub mod keys;
 pub mod keysource;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod watch;
 #[cfg(windows)]
 pub mod win32;
@@ -37,7 +39,11 @@ pub fn default_platform() -> Result<Arc<dyn Platform>> {
     {
         Ok(Arc::new(win32::WindowsPlatform::connect()?))
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Arc::new(macos::MacPlatform::connect()?))
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         Err(ghosthand_core::Error::Unsupported(
             "this operating system has no Ghosthand backend yet".into(),
@@ -57,7 +63,12 @@ pub fn query_monitors(display: Option<&str>) -> Result<Vec<MonitorInfo>> {
         let _ = display;
         win32::WindowsPlatform::connect()?.monitors()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = display;
+        macos::MacPlatform::connect()?.monitors()
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         let _ = display;
         Err(ghosthand_core::Error::Unsupported(
@@ -76,7 +87,11 @@ pub fn count_launchable_apps() -> Option<usize> {
     {
         Some(win32::count_shortcuts())
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        Some(macos::count_apps())
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
         None
     }
