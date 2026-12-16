@@ -82,18 +82,28 @@ impl ProviderConfig {
             .clone()
             .unwrap_or_else(|| self.kind.default_base_url().to_string())
     }
+    /// The name of the environment variable the key comes from (also the name it is saved under
+    /// in `secrets.toml`).
+    pub fn key_name(&self) -> String {
+        self.api_key_env
+            .clone()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or_else(|| self.kind.default_key_env().to_string())
+    }
+
+    /// A key given directly, else the environment variable, else the one saved on this machine.
     pub fn resolve_api_key(&self) -> Option<String> {
         if let Some(k) = &self.api_key {
             return Some(k.clone());
         }
-        let env = self
-            .api_key_env
-            .clone()
-            .unwrap_or_else(|| self.kind.default_key_env().to_string());
+        let env = self.key_name();
         if env.is_empty() {
             return None;
         }
-        std::env::var(env).ok().filter(|v| !v.is_empty())
+        std::env::var(&env)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| crate::secrets::load(&env))
     }
 }
 

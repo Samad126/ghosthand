@@ -21,6 +21,7 @@ pub mod overlay;
 pub mod paths;
 pub mod platform;
 pub mod safety;
+pub mod secrets;
 pub mod sse;
 pub mod timing;
 pub mod tools;

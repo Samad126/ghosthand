@@ -38,6 +38,8 @@ pub struct App {
     cfg: Config,
     cfg_text_blocked: String,
     session_key: String,
+    /// A key for the current provider is saved in `secrets.toml`.
+    key_saved: bool,
     speed_idx: usize,
     minimize_on_run: bool,
     auto_approve: bool,
@@ -77,6 +79,7 @@ impl App {
             early_voice: cfg.agent.start_while_speaking,
             cfg,
             session_key: String::new(),
+            key_saved: false,
             speed_idx,
             minimize_on_run: true,
             auto_approve: false,
@@ -96,6 +99,7 @@ impl App {
         };
         app.hotkey_text = app.cfg.voice.hotkey.clone().unwrap_or_default();
         app.apply_hotkey();
+        app.key_saved = ghosthand_core::secrets::load(&app.cfg.provider.key_name()).is_some();
         if app.cfg.update.check {
             app.updater.check(&cc.egui_ctx);
         }
@@ -744,8 +748,16 @@ impl App {
                         ui.add(TextEdit::singleline(&mut m).hint_text(self.cfg.provider.kind.default_key_env()).desired_width(260.0));
                         self.cfg.provider.api_key_env = (!m.trim().is_empty()).then_some(m);
                     });
-                    field(ui, "Key, this session", Some("Kept in memory only"), |ui| {
-                        ui.add(TextEdit::singleline(&mut self.session_key).password(true).desired_width(260.0));
+                    field(ui, "API key", Some("Saved on this computer when you press Save"), |ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut self.session_key)
+                                .password(true)
+                                .hint_text(if self.key_saved { "a key is saved; type to replace it" } else { "paste your key" })
+                                .desired_width(260.0),
+                        );
+                        if self.key_saved && secondary(ui, "Forget saved key", true).clicked() {
+                            self.forget_key();
+                        }
                     });
                 }
             });
@@ -903,7 +915,30 @@ impl App {
         });
     }
 
+    fn forget_key(&mut self) {
+        let msg = match ghosthand_core::secrets::save(&self.cfg.provider.key_name(), None) {
+            Ok(()) => {
+                self.key_saved = false;
+                "Saved key forgotten.".to_string()
+            }
+            Err(e) => format!("Could not forget the key: {e}"),
+        };
+        self.notice = Some((msg, Instant::now()));
+    }
+
     fn save(&mut self) {
+        // A key typed here is kept for next time, in its own private file (never in the config).
+        let typed = self.session_key.trim().to_string();
+        let mut key_problem = None;
+        if !typed.is_empty() && self.cfg.provider.kind != ProviderKind::Mock {
+            match ghosthand_core::secrets::save(&self.cfg.provider.key_name(), Some(&typed)) {
+                Ok(()) => {
+                    self.key_saved = true;
+                    self.session_key.clear();
+                }
+                Err(e) => key_problem = Some(e.to_string()),
+            }
+        }
         self.cfg.safety.blocked_window_titles = self.blocked_list();
         self.cfg.agent.speed = SPEEDS[self.speed_idx].1;
         self.cfg.agent.start_while_speaking = self.early_voice;
@@ -923,9 +958,10 @@ impl App {
             Ok(path)
         })();
         self.notice = Some((
-            match res {
-                Ok(_) => "Saved.".to_string(),
-                Err(e) => format!("Could not save: {e}"),
+            match (res, key_problem) {
+                (Ok(_), None) => "Saved.".to_string(),
+                (Ok(_), Some(k)) => format!("Settings saved, but the key could not be: {k}"),
+                (Err(e), _) => format!("Could not save: {e}"),
             },
             Instant::now(),
         ));
