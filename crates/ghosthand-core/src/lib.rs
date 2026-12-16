@@ -1,6 +1,7 @@
 //! Core types and traits for Ghosthand — an open-source computer-use agent.
 
 pub mod action;
+pub mod api;
 pub mod config;
 pub mod error;
 pub mod event;
@@ -12,6 +13,7 @@ pub mod model;
 pub mod overlay;
 pub mod platform;
 pub mod safety;
+pub mod sse;
 pub mod tools;
 
 pub use action::{Action, ActionOutcome, MouseButton};

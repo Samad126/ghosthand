@@ -126,6 +126,11 @@ impl Session {
         self.stop.clone()
     }
 
+    /// The final result, once the session has ended.
+    pub fn result(&self) -> Option<SessionResult> {
+        self.shared.result.lock().unwrap().clone()
+    }
+
     pub async fn wait(&self) -> SessionResult {
         let mut rx = self.state_rx.clone();
         loop {
