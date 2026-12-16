@@ -9,6 +9,11 @@ license.workspace = true
 name = "ghosthand-ui"
 path = "src/main.rs"
 
+[features]
+default = ["atspi"]
+# Numbered list of the focused app's controls via AT-SPI (see the README).
+atspi = ["ghosthand-platform/atspi"]
+
 [dependencies]
 ghosthand-core.workspace = true
 ghosthand-agent = { path = "../ghosthand-agent" }

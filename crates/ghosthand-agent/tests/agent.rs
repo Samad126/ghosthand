@@ -921,3 +921,173 @@ async fn instant_commands_can_be_turned_off() {
     assert_eq!(provider.requests().len(), 1);
     assert!(mock.calls().iter().all(|c| !matches!(c, Call::Scroll(..))));
 }
+
+fn ctl(
+    handle: &str,
+    role: &str,
+    name: &str,
+    r: ghosthand_core::Rect,
+) -> ghosthand_core::a11y::A11yNode {
+    ghosthand_core::a11y::A11yNode {
+        handle: handle.into(),
+        role: role.into(),
+        name: name.into(),
+        rect: r,
+        editable: role == "entry",
+        sensitive: role == "password text",
+    }
+}
+
+fn texts(m: &Message) -> String {
+    fn walk(b: &[ContentBlock], out: &mut String) {
+        for b in b {
+            match b {
+                ContentBlock::Text { text } => {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+                ContentBlock::ToolResult { content, .. } => walk(content, out),
+                _ => {}
+            }
+        }
+    }
+    let mut s = String::new();
+    walk(&m.content, &mut s);
+    s
+}
+
+fn tool_names(r: &ModelRequest) -> Vec<String> {
+    r.tools.iter().map(|t| t.name.clone()).collect()
+}
+
+fn form_platform() -> Arc<MockPlatform> {
+    let mock = Arc::new(MockPlatform::new(800, 600));
+    mock.set_a11y(vec![
+        ctl(
+            "ok",
+            "button",
+            "OK",
+            ghosthand_core::Rect::new(100, 100, 80, 40),
+        ),
+        ctl(
+            "send",
+            "button",
+            "Send",
+            ghosthand_core::Rect::new(300, 100, 80, 40),
+        ),
+        ctl(
+            "pw",
+            "password text",
+            "Password",
+            ghosthand_core::Rect::new(100, 200, 200, 30),
+        ),
+    ]);
+    mock
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_gets_a_numbered_controls_list_and_can_press_by_number() {
+    let mock = form_platform();
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("press_control", json!({"n": 1}))]),
+        turn("", vec![call("done", json!({"summary": "ok"}))]),
+    ]));
+    let s = agent(&mock, provider.clone()).start("confirm the dialog", StartOptions::default());
+    assert_eq!(finish(&s).await.state, SessionState::Finished);
+    assert!(mock.calls().contains(&Call::Press("ok".into())));
+
+    let reqs = provider.requests();
+    let first = texts(&reqs[0].messages[0]);
+    assert!(first.contains("#1 button \"OK\" at (140, 120)"), "{first}");
+    assert!(first.contains("#2 button \"Send\""), "{first}");
+    assert!(
+        !first.to_lowercase().contains("password"),
+        "secrets must not be listed: {first}"
+    );
+    assert!(tool_names(&reqs[0]).contains(&"press_control".to_string()));
+    assert!(tool_names(&reqs[0]).contains(&"set_text".to_string()));
+    assert!(reqs[0].system.as_deref().unwrap().contains("press_control"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pressing_send_is_refused_without_confirmation_and_the_model_is_told() {
+    let mock = form_platform();
+    let provider = Arc::new(MockProvider::new(vec![
+        turn("", vec![call("press_control", json!({"n": 2}))]),
+        turn("", vec![call("click", json!({"x": 340, "y": 120}))]),
+        turn("", vec![call("done", json!({"summary": "gave up"}))]),
+    ]));
+    let s = agent(&mock, provider.clone()).start("send it", StartOptions::default());
+    finish(&s).await;
+    assert!(mock
+        .calls()
+        .iter()
+        .all(|c| !matches!(c, Call::Press(_) | Call::Button(..))));
+    let reqs = provider.requests();
+    let seen = reqs[1].messages.iter().map(texts).collect::<String>();
+    assert!(seen.contains("not confirmed"), "{seen}");
+    let seen = reqs[2].messages.iter().map(texts).collect::<String>();
+    assert!(
+        seen.contains("Send"),
+        "a pixel click on Send is gated too: {seen}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_accessibility_the_tools_and_list_are_absent() {
+    let mock = Arc::new(MockPlatform::new(200, 200));
+    let provider = Arc::new(MockProvider::new(vec![turn("hi", vec![])]));
+    finish(&agent(&mock, provider.clone()).start("look", StartOptions::default())).await;
+    let r = &provider.requests()[0];
+    assert!(!tool_names(r).contains(&"press_control".to_string()));
+    assert!(!tool_names(r).contains(&"set_text".to_string()));
+    assert!(!texts(&r.messages[0]).contains("Controls in the focused app"));
+
+    // Same when the platform has controls but the user turned the feature off.
+    let mock = form_platform();
+    let provider = Arc::new(MockProvider::new(vec![turn("hi", vec![])]));
+    let mut cfg = fast_config();
+    cfg.agent.a11y = false;
+    finish(&Agent::new(mock, provider.clone(), cfg).start("look", StartOptions::default())).await;
+    let r = &provider.requests()[0];
+    assert!(!tool_names(r).contains(&"press_control".to_string()));
+    assert!(!texts(&r.messages[0]).contains("Controls in the focused app"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_is_refreshed_after_actions_and_old_numbers_stop_working() {
+    let mock = form_platform();
+    let m2 = mock.clone();
+    let provider = Arc::new(Hooked::new(vec![
+        turn("", vec![call("click", json!({"x": 10, "y": 10}))]),
+        turn("", vec![call("press_control", json!({"n": 1}))]),
+        turn("", vec![call("done", json!({"summary": "x"}))]),
+    ]));
+    // While the first click runs, a new dialog replaces the form; the list after the click shows it.
+    let mut p = provider;
+    Arc::get_mut(&mut p).unwrap().hook = Box::new(move |n| {
+        if n == 0 {
+            m2.set_frame(Frame::solid(800, 600, [10, 90, 200, 255]));
+            m2.set_a11y(vec![ctl(
+                "dlg",
+                "button",
+                "Close dialog",
+                ghosthand_core::Rect::new(0, 0, 50, 20),
+            )]);
+        }
+    });
+    let inner = p.inner.clone();
+    let s = agent(&mock, p).start("t", StartOptions::default());
+    finish(&s).await;
+    let reqs = inner.requests();
+    let second = reqs[1].messages.iter().map(texts).collect::<String>();
+    assert!(
+        second.contains("Close dialog"),
+        "fresh list after the click: {second}"
+    );
+    assert!(
+        mock.calls().contains(&Call::Press("dlg".into())),
+        "{:?}",
+        mock.calls()
+    );
+}

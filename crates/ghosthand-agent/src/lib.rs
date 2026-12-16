@@ -137,6 +137,7 @@ impl Agent {
             action_index: 0,
             instant: self.instant.clone(),
             allow_instant: !opts.no_instant,
+            a11y_on: false,
             task,
         };
         tokio::spawn(runner.run());
@@ -184,6 +185,8 @@ struct Runner {
     action_index: u64,
     instant: Arc<std::sync::Mutex<InstantMemory>>,
     allow_instant: bool,
+    /// The platform can list controls and the config allows it.
+    a11y_on: bool,
     task: String,
 }
 
@@ -543,9 +546,15 @@ impl Runner {
             });
             match self.observe(region).await {
                 Ok((img, _, real)) => {
-                    let o = ActionOutcome::msg(format!("{}x{} screenshot", real.0, real.1))
-                        .with_image(img);
-                    Ok(o)
+                    let mut msg = format!("{}x{} screenshot", real.0, real.1);
+                    // Only whole-view shots have the coordinates the list is written in.
+                    if region.is_none() {
+                        if let Some(ContentBlock::Text { text }) = self.controls_note().await {
+                            msg.push('\n');
+                            msg.push_str(&text);
+                        }
+                    }
+                    Ok(ActionOutcome::msg(msg).with_image(img))
                 }
                 Err(e) => Err(e),
             }
@@ -593,6 +602,30 @@ impl Runner {
                 ))
             }
         }
+    }
+
+    /// The numbered controls of the focused app, as text for the model (after a screenshot was
+    /// taken, so the coordinates match it). `None` if there is nothing to say.
+    async fn controls_note(&mut self) -> Option<ContentBlock> {
+        if !self.a11y_on {
+            return None;
+        }
+        let limit = self.cfg.agent.a11y_max_controls;
+        let nodes = match self.blocking(move |ex| ex.a11y_refresh(limit)).await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::debug!("controls unavailable: {e}");
+                return None;
+            }
+        };
+        if nodes.is_empty() {
+            return None;
+        }
+        let scale = self.scale;
+        Some(ContentBlock::text(ghosthand_core::a11y::describe_nodes(
+            &nodes,
+            |r| scale.rect_to_shown(r),
+        )))
     }
 
     /// Handle the task without the model if it is an instant command ("scroll down", …).
@@ -661,23 +694,36 @@ impl Runner {
                 self.cfg.agent.grid_step
             ));
         }
+        self.a11y_on = self.cfg.agent.a11y
+            && self
+                .blocking(|ex| Ok(ex.platform().a11y_available()))
+                .await
+                .unwrap_or(false);
+        let mut first = vec![
+            ContentBlock::text(self.task.clone()),
+            ContentBlock::text(format!(
+                "The view is {}x{} pixels; the screenshot is {}x{}. Coordinates refer to the screenshot.{note}",
+                real.0, real.1, img.width, img.height
+            )),
+            ContentBlock::Image { image: img },
+        ];
+        first.extend(self.controls_note().await);
         let mut history: Vec<Message> = vec![Message {
             role: ghosthand_core::model::Role::User,
-            content: vec![
-                ContentBlock::text(self.task.clone()),
-                ContentBlock::text(format!(
-                    "The view is {}x{} pixels; the screenshot is {}x{}. Coordinates refer to the screenshot.{note}",
-                    real.0, real.1, img.width, img.height
-                )),
-                ContentBlock::Image { image: img },
-            ],
+            content: first,
         }];
-        let system = self
+        let mut system = self
             .cfg
             .agent
             .system_prompt
             .clone()
             .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+        let mut tools = action_tools();
+        if self.a11y_on {
+            system.push_str(" When you are given a numbered list of the app's controls, prefer press_control and set_text with the control's number over clicking pixels; the numbers are only valid for the most recent list. Pressing a control that sends, deletes, pays or submits will ask the user first.");
+        } else {
+            tools.retain(|t| !matches!(t.name.as_str(), "press_control" | "set_text"));
+        }
         let mut failures = 0u32;
 
         for _turn in 0..self.max_steps {
@@ -703,7 +749,7 @@ impl Runner {
             let req = ModelRequest {
                 system: Some(system.clone()),
                 messages: history.clone(),
-                tools: action_tools(),
+                tools: tools.clone(),
                 max_tokens: 2048,
                 temperature: None,
             };
@@ -894,6 +940,7 @@ impl Runner {
                         img.width, img.height
                     )));
                     user_blocks.push(ContentBlock::Image { image: img });
+                    user_blocks.extend(self.controls_note().await);
                 } else {
                     user_blocks.push(ContentBlock::text("(the screen has not changed)"));
                 }

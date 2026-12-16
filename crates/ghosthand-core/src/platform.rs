@@ -55,6 +55,31 @@ pub trait Platform: Send + Sync {
 
     fn open_url(&self, url: &str) -> Result<()>;
 
+    /// Whether this backend can list and press the controls of the focused application.
+    fn a11y_available(&self) -> bool {
+        false
+    }
+    /// The controls of the focused application only (never other apps), at most `limit`.
+    /// Password fields must be reported with `sensitive = true`; contents are never read.
+    fn a11y_snapshot(&self, _limit: usize) -> Result<Vec<crate::a11y::A11yNode>> {
+        Err(crate::error::Error::Unsupported(
+            "accessibility controls are not available on this backend".into(),
+        ))
+    }
+    /// Activate a control. The backend must first check that it still is the control `node`
+    /// describes (same role and name, about the same place) and refuse otherwise.
+    fn a11y_press(&self, _node: &crate::a11y::A11yNode) -> Result<()> {
+        Err(crate::error::Error::Unsupported(
+            "accessibility controls are not available on this backend".into(),
+        ))
+    }
+    /// Replace the text of an editable control (same re-check as `a11y_press`).
+    fn a11y_set_text(&self, _node: &crate::a11y::A11yNode, _text: &str) -> Result<()> {
+        Err(crate::error::Error::Unsupported(
+            "accessibility controls are not available on this backend".into(),
+        ))
+    }
+
     /// Start an installed application by (display or file) name. The name has already passed the
     /// safety policy; backends must never hand it to a shell.
     fn launch_app(&self, name: &str) -> Result<()> {

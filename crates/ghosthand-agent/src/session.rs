@@ -37,8 +37,10 @@ impl Shared {
     }
 
     pub fn set_state(&self, state: SessionState) {
-        self.state_tx.send_replace(state);
+        // Log first, publish second: whoever wakes up on the new state (`Session::wait`) must
+        // find the matching `State` event already in the log.
         self.emit(Event::State { state });
+        self.state_tx.send_replace(state);
     }
 }
 

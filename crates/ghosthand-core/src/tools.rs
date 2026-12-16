@@ -135,6 +135,18 @@ pub fn action_tools() -> Vec<ToolSpec> {
             &["url"],
         ),
         spec(
+            "press_control",
+            "Press (activate) a control by its number from the latest controls list. Faster and more accurate than clicking its pixels; only the numbers of the most recent list are valid.",
+            json!({"n": {"type": "integer", "minimum": 1}}),
+            &["n"],
+        ),
+        spec(
+            "set_text",
+            "Replace the text of an [editable] control by its number from the latest controls list.",
+            json!({"n": {"type": "integer", "minimum": 1}, "text": {"type": "string"}}),
+            &["n", "text"],
+        ),
+        spec(
             "done",
             "Call when the user's task is complete (or impossible), with a short summary.",
             json!({"summary": {"type": "string"}}),
@@ -196,6 +208,8 @@ mod tests {
             ("clipboard_get", json!({})),
             ("clipboard_set", json!({"text":"x"})),
             ("open_url", json!({"url":"https://x.y"})),
+            ("press_control", json!({"n":3})),
+            ("set_text", json!({"n":2,"text":"hi"})),
             ("done", json!({"summary":"ok"})),
         ];
         let names: Vec<_> = action_tools().into_iter().map(|t| t.name).collect();
@@ -204,7 +218,7 @@ mod tests {
             let a = parse_tool_call(n, &args).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert_eq!(a.name(), n);
         }
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 19);
     }
 
     #[test]
@@ -212,5 +226,8 @@ mod tests {
         assert!(parse_tool_call("annotate", &json!({})).is_err());
         assert!(parse_tool_call("click", &json!({"x":"a"})).is_err());
         assert!(parse_tool_call("nope", &json!({})).is_err());
+        // Launching apps is for instant commands and direct control, not a model tool.
+        assert!(parse_tool_call("launch", &json!({"name":"firefox"})).is_err());
+        assert!(parse_tool_call("press_control", &json!({"n":-1})).is_err());
     }
 }

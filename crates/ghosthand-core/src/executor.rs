@@ -1,5 +1,6 @@
 //! Turns [`Action`]s into platform calls, applying safety policy, pacing and redaction.
 
+use crate::a11y::{node_at, usable_nodes, A11yNode};
 use crate::action::{Action, ActionOutcome, MouseButton};
 use crate::config::SpeedProfile;
 use crate::error::{Error, Result};
@@ -44,6 +45,8 @@ pub struct Executor {
     mouse_speed: f32,
     stop: Arc<AtomicBool>,
     click_times: Mutex<VecDeque<Instant>>,
+    /// The controls last listed for the model; `press_control n` refers to this list.
+    controls: Mutex<Vec<A11yNode>>,
 }
 
 impl Executor {
@@ -61,6 +64,7 @@ impl Executor {
             mouse_speed: 1.0,
             stop: Arc::new(AtomicBool::new(false)),
             click_times: Mutex::new(VecDeque::new()),
+            controls: Mutex::new(vec![]),
         }
     }
 
@@ -173,6 +177,63 @@ impl Executor {
         Ok(frame)
     }
 
+    /// Read the focused app's controls and remember them as the current numbered list.
+    /// Nothing is read while a blocked window is active, and controls under blacked-out areas
+    /// or blocked windows are left out. Returns an empty list if the platform has none.
+    pub fn a11y_refresh(&self, limit: usize) -> Result<Vec<A11yNode>> {
+        if !self.platform.a11y_available() {
+            self.controls.lock().unwrap().clear();
+            return Ok(vec![]);
+        }
+        if self.deny_if_blocked_window().is_err() {
+            self.controls.lock().unwrap().clear();
+            return Ok(vec![]);
+        }
+        let raw = self
+            .platform
+            .a11y_snapshot(limit.saturating_mul(2).max(limit))?;
+        let mut hidden: Vec<Rect> = self.policy.config().blackout_regions.clone();
+        if !self.policy.config().blocked_window_titles.is_empty() {
+            if let Ok(wins) = self.platform.list_windows() {
+                hidden.extend(
+                    wins.iter()
+                        .filter(|w| self.policy.is_blocked_window(w))
+                        .map(|w| w.rect),
+                );
+            }
+        }
+        let nodes = usable_nodes(raw, &hidden, limit);
+        *self.controls.lock().unwrap() = nodes.clone();
+        Ok(nodes)
+    }
+
+    /// The control with 1-based number `n` in the latest list.
+    fn control(&self, n: usize) -> Result<A11yNode> {
+        let list = self.controls.lock().unwrap();
+        n.checked_sub(1)
+            .and_then(|i| list.get(i))
+            .cloned()
+            .ok_or_else(|| {
+                Error::InvalidAction(format!(
+                    "there is no control #{n} in the latest list ({} controls); use the numbers from the newest list",
+                    list.len()
+                ))
+            })
+    }
+
+    /// Extra check for actions that hit a control: by number, or by a click that lands on one.
+    fn control_verdict(&self, action: &Action) -> Result<Verdict> {
+        Ok(match action {
+            Action::PressControl { n } => self.policy.check_control(&self.control(*n)?),
+            Action::Click { x, y, .. } => {
+                let list = self.controls.lock().unwrap();
+                node_at(&list, Point::new(*x, *y))
+                    .map_or(Verdict::Allow, |node| self.policy.check_control(node))
+            }
+            _ => Verdict::Allow,
+        })
+    }
+
     /// Point the AI cursor at `p` (best effort: overlay failures never affect the action).
     fn show_cursor(&self, p: Point) {
         let _ = self.overlay.draw(OverlayItem::Cursor { at: p });
@@ -258,11 +319,15 @@ impl Executor {
     /// a model-recoverable problem should be turned into an error outcome by the caller.
     pub fn execute(&self, action: &Action) -> Result<ActionOutcome> {
         self.check_stop()?;
-        match self.policy.check(action) {
-            Verdict::Allow => {}
-            Verdict::Deny(r) => return Err(Error::Denied(r)),
-            Verdict::Confirm(r) => {
-                if !self.confirmer.confirm(action, &r) {
+        let mut verdicts = vec![self.policy.check(action)];
+        verdicts.push(self.control_verdict(action)?);
+        // A refusal beats a question; ask once per distinct reason.
+        if let Some(Verdict::Deny(r)) = verdicts.iter().find(|v| matches!(v, Verdict::Deny(_))) {
+            return Err(Error::Denied(r.clone()));
+        }
+        for v in &verdicts {
+            if let Verdict::Confirm(r) = v {
+                if !self.confirmer.confirm(action, r) {
                     return Err(Error::Denied(format!("not confirmed: {r}")));
                 }
             }
@@ -372,6 +437,25 @@ impl Executor {
             Action::OpenUrl { url } => {
                 self.platform.open_url(url)?;
                 Ok(ActionOutcome::ok())
+            }
+            Action::PressControl { n } => {
+                let node = self.control(*n)?;
+                self.show_cursor(node.center());
+                self.platform.a11y_press(&node)?;
+                let _ = self.overlay.draw(OverlayItem::Click { at: node.center() });
+                Ok(ActionOutcome::msg(format!("pressed {}", node.label())))
+            }
+            Action::SetText { n, text } => {
+                let node = self.control(*n)?;
+                if !node.editable {
+                    return Err(Error::InvalidAction(format!(
+                        "control #{n} ({}) is not an editable field",
+                        node.label()
+                    )));
+                }
+                self.show_cursor(node.center());
+                self.platform.a11y_set_text(&node, text)?;
+                Ok(ActionOutcome::msg(format!("set the text of {}", node.label())))
             }
             Action::Launch { name } => {
                 self.platform.launch_app(name)?;

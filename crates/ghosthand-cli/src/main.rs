@@ -94,6 +94,8 @@ enum Cmd {
     },
     /// List windows.
     Windows,
+    /// List the focused application's controls as the model would see them (needs AT-SPI).
+    Controls,
     /// Check what works on this machine.
     Doctor,
     /// Stop sessions on a running `ghosthand serve`.
@@ -175,6 +177,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Cmd::Monitors => cmd_monitors(&common),
         Cmd::Act { yes, action } => cmd_act(&common, yes, &action),
         Cmd::Windows => cmd_windows(&common),
+        Cmd::Controls => cmd_controls(&common),
         Cmd::Doctor => Ok(if doctor::run(common.config.as_deref()) {
             ExitCode::SUCCESS
         } else {
@@ -615,6 +618,34 @@ fn cmd_act(common: &CommonOpts, yes: bool, args: &[String]) -> Result<ExitCode> 
         println!("{m}");
     } else {
         println!("ok");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_controls(common: &CommonOpts) -> Result<ExitCode> {
+    let ex = direct_executor(common, false)?;
+    let cfg = Config::load_or_default(common.config.as_deref()).map_err(|e| anyhow!("{e}"))?;
+    if !ex.platform().a11y_available() {
+        eprintln!("accessibility controls are not available here (needs the AT-SPI bus, and a build with the `atspi` feature)");
+        return Ok(ExitCode::from(1));
+    }
+    let nodes = ex
+        .a11y_refresh(cfg.agent.a11y_max_controls)
+        .map_err(|e| anyhow!("{e}"))?;
+    if nodes.is_empty() {
+        println!("no controls found in the focused application");
+    }
+    for (i, n) in nodes.iter().enumerate() {
+        let c = n.center();
+        println!(
+            "#{:<3} {:<14} {:<40} at {},{}{}",
+            i + 1,
+            n.role,
+            n.name.chars().take(40).collect::<String>(),
+            c.x,
+            c.y,
+            if n.editable { "  [editable]" } else { "" }
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -1,5 +1,6 @@
 //! Core types and traits for Ghosthand — an open-source computer-use agent.
 
+pub mod a11y;
 pub mod action;
 pub mod api;
 pub mod audio;

@@ -151,6 +151,24 @@ Simple requests skip the model entirely: they are matched by a small built-in gr
 
 Anything else, including task-shaped requests such as "open the calculator and compute 17 * 23", goes to the model as before. If an instant command fails before doing anything (for example an app that is not installed), the model takes over; a safety refusal is final. Turn it off with `agent.instant_commands = false` or `--no-instant`. A partial transcript from `--early` is never run as an instant command. `ghosthand doctor` reports how many application entries were found for `open <app>`.
 
+## Controls by number (accessibility)
+
+On Linux, Ghosthand reads the **focused application's controls** through AT-SPI (the desktop's accessibility bus) and sends the model a numbered list with every screenshot:
+
+```
+Controls in the focused app (use press_control or set_text with the number; …):
+#1 button "Cancel" at (405, 336)
+#2 button "Send" at (494, 336)
+#3 entry "To" [editable] at (200, 120)
+```
+
+The model can then call `press_control {n: 2}` or `set_text {n: 3, text: "…"}` instead of guessing pixels: no near misses, and no need for the screen to be readable. `ghosthand controls` prints the list the model would get, and `ghosthand doctor` says whether the bus is reachable.
+
+* **Only the focused app, never secrets.** Just the active window of the focused application is read. Password fields are never listed or opened, only names and roles are read (never field contents), controls under `blackout_regions` or blocked windows are left out, and nothing is read while a blocked window is active.
+* **Always confirmed when it matters.** Pressing a control whose name says it sends, deletes, pays, submits, … (`safety.confirm_control_names`) asks for confirmation even if the model did not flag it, and so does a plain pixel click that lands on such a control. `--yes` or the app's confirm prompt answers it.
+* **Checked before acting.** Right before a press the control is looked up again; if its role, name or place changed, nothing happens and the model is told to look at the new list.
+* **Optional.** Build without it with `--no-default-features` (no D-Bus dependencies); set `agent.a11y = false` to turn it off. Without a reachable bus everything works from screenshots as before. Accessibility is only used for your own `$DISPLAY`, never for a nested or remote one.
+
 ## How the model sees the screen
 
 After a batch of actions Ghosthand waits for the screen to **settle**: the speed profile's short pause, then tiny captures every ~60 ms until two in a row match (one in `fastest`), capped by `agent.settle_max_ms`. A menu or page is shown finished instead of half drawn, and a static screen costs only a couple of polls. Constantly animating screens (video) simply hit the cap. The screenshot carries a faint **coordinate grid** with labelled lines (`agent.grid`, `agent.grid_step`; off with `grid = false`), which makes first-try clicks more accurate; the grid is added only to the picture sent to the model, never to change detection or to frames shown in the UI. Only the newest `agent.keep_images` screenshots stay in the conversation, so requests stay small.
@@ -186,10 +204,16 @@ grid_step = 100               # grid spacing, in screenshot pixels
 keep_images = 2               # newest screenshots kept in the conversation
 settle_max_ms = 1500          # wait at most this long for the screen to stop changing (0 = fixed pause)
 instant_commands = true       # "scroll down", "next tab", "open firefox" run without calling the model
+a11y = true                   # give the model a numbered list of the focused app's controls (AT-SPI)
+a11y_max_controls = 120       # most controls listed per screenshot
 
 [safety]
 blocked_window_titles = ["KeePass", "1Password"]
 blackout_regions = []
+# Pressing/clicking a control whose name contains one of these words always asks first,
+# even if the model did not flag it. (Default: send, delete, remove, pay, purchase, buy, submit,
+# post, publish, transfer, place order, confirm order, checkout, sign, erase, format, uninstall, …)
+# confirm_control_names = ["send", "delete"]
 
 [voice]
 stt = "openai"                # openai (also whisper.cpp / Groq / any compatible) | gemini
@@ -219,6 +243,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Ghosthand sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **Voice is speech-to-text based**, not a native audio model. Spoken replies are a separate text-to-speech step (see below), not native audio output, so there is a short delay between the answer and the voice.
 * The overlay is opaque and 1-bit-shaped (works without a compositor): no translucency, and the AI cursor's outer edge is slightly jagged. The AI cursor glides between actions but doesn't trace the exact path of the real pointer.
+* **Accessibility controls depend on the app.** GTK and Qt apps expose them by default; Electron and Chromium-based apps (including most editors and browsers) often do not unless accessibility is switched on for them, and some apps expose names but no actions. The list is capped (120 controls, under a second) so a huge web page cannot slow the agent down. Without a list, Ghosthand falls back to screenshots and pixel clicks.
 * Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
 
 ## Development

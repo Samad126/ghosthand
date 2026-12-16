@@ -174,6 +174,10 @@ pub struct AgentConfig {
     pub settle_max_ms: u64,
     /// Run simple requests ("scroll down", "next tab", "open firefox") without calling the model.
     pub instant_commands: bool,
+    /// Give the model a numbered list of the focused app's controls (when the platform can).
+    pub a11y: bool,
+    /// Most controls listed per screenshot.
+    pub a11y_max_controls: usize,
 }
 
 impl Default for AgentConfig {
@@ -194,6 +198,8 @@ impl Default for AgentConfig {
             keep_images: 2,
             settle_max_ms: 1500,
             instant_commands: true,
+            a11y: true,
+            a11y_max_controls: 120,
         }
     }
 }
@@ -215,6 +221,9 @@ pub struct SafetyConfig {
     pub max_clicks_per_minute: Option<u32>,
     /// Abort when the human moves the mouse during a run.
     pub abort_on_user_input: bool,
+    /// Pressing or clicking a control whose name contains one of these words always asks for
+    /// confirmation, even if the model did not flag it (empty list = never).
+    pub confirm_control_names: Vec<String>,
 }
 
 impl Default for SafetyConfig {
@@ -237,6 +246,7 @@ impl Default for SafetyConfig {
             confirm_risky: true,
             max_clicks_per_minute: None,
             abort_on_user_input: true,
+            confirm_control_names: crate::a11y::default_confirm_names(),
         }
     }
 }
