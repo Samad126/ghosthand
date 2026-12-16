@@ -133,6 +133,12 @@ impl Pcm {
 pub trait Stt: Send + Sync {
     fn name(&self) -> &str;
     async fn transcribe(&self, pcm: &Pcm) -> Result<String>;
+    /// A transcript of an utterance that is still being spoken. `Ok(None)` means "skip this one"
+    /// (an engine that is still busy with an earlier request should not queue a partial in front
+    /// of the final). The default just transcribes.
+    async fn transcribe_partial(&self, pcm: &Pcm) -> Result<Option<String>> {
+        self.transcribe(pcm).await.map(Some)
+    }
 }
 
 /// Text-to-speech: speaks `text` and returns when playback has finished.

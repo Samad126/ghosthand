@@ -2,6 +2,7 @@
 
 mod app;
 mod engine;
+mod speech;
 mod theme;
 mod timeline;
 mod widgets;

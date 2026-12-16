@@ -45,6 +45,70 @@ fn env_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty())
 }
 
+/// The built-in speech engine: is it compiled in, which models are installed, which one would be
+/// used, and (when it can) load it and decode a moment of silence as a self-test.
+fn speech_engine_row(r: &mut Report, cfg: &Config) {
+    use ghosthand_voice::models;
+    let explicit = cfg.voice.stt == SttKind::Local;
+    let root = models::model_root(cfg.voice.model_dir.as_deref());
+    let have = models::installed(&models::builtin(), &root);
+    let compiled = ghosthand_voice::engine_compiled();
+    if !explicit && have.is_empty() && !compiled {
+        return; // not in use and nothing about it to report
+    }
+    let name = "speech engine";
+    let ids = have
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bad = if explicit { Level::Fail } else { Level::Warn };
+    if !compiled {
+        r.add(
+            if explicit || !have.is_empty() { bad } else { Level::Ok },
+            name,
+            format!(
+                "this build has no built-in speech engine (rebuild with `--features local-stt`); installed models: {}",
+                if ids.is_empty() { "none".into() } else { ids }
+            ),
+        );
+        return;
+    }
+    let lang = models::normalize_language(cfg.voice.language.as_deref());
+    match models::choose(&have, cfg.voice.local_model.as_deref(), lang.as_deref()) {
+        Err(e) => r.add(
+            if explicit || !have.is_empty() {
+                bad
+            } else {
+                Level::Ok
+            },
+            name,
+            if have.is_empty() && !explicit {
+                "built in; no model installed yet (ghosthand speech-model install)".to_string()
+            } else {
+                e.to_string()
+            },
+        ),
+        Ok(spec) => {
+            let dir = spec.dir(&root);
+            let loader = ghosthand_voice::local::default_loader().expect("compiled");
+            let engine = ghosthand_voice::LocalStt::new(spec.clone(), dir, lang, loader);
+            match engine.warm() {
+                Ok(t) => r.add(
+                    Level::Ok,
+                    name,
+                    format!(
+                        "{} loaded in {} ms and decoded a test clip; installed: {ids}",
+                        spec.id,
+                        t.as_millis()
+                    ),
+                ),
+                Err(e) => r.add(bad, name, format!("{} could not be loaded: {e}", spec.id)),
+            }
+        }
+    }
+}
+
 /// Returns true when nothing failed.
 pub fn run(config_path: Option<&Path>) -> bool {
     let rows = checks(config_path);
@@ -313,31 +377,48 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                     }
                 }
             }
-            (SttKind::Openai, None) => r.add(
-                Level::Fail,
-                "local-only speech",
-                "voice.local_only needs voice.base_url, e.g. http://127.0.0.1:8178/v1",
-            ),
+            (SttKind::Openai, None) => {
+                // No server configured: only the built-in engine can satisfy local-only.
+                if ghosthand_voice::build_stt(&cfg.voice).is_err() {
+                    r.add(
+                        Level::Fail,
+                        "local-only speech",
+                        "voice.local_only needs voice.base_url (e.g. http://127.0.0.1:8178/v1) or the built-in engine: voice.stt = \"local\" with an installed model (ghosthand speech-model install)",
+                    )
+                }
+            }
             (SttKind::Gemini, _) => r.add(
                 Level::Fail,
                 "local-only speech",
                 "voice.local_only cannot use stt = \"gemini\" (remote)",
             ),
-            (SttKind::Mock, _) => {}
+            (SttKind::Mock | SttKind::Local, _) => {}
         }
     }
+
+    speech_engine_row(&mut r, &cfg);
 
     let stt_env = match cfg.voice.stt {
         SttKind::Openai => "OPENAI_API_KEY",
         SttKind::Gemini => "GEMINI_API_KEY",
-        SttKind::Mock => "",
+        SttKind::Mock | SttKind::Local => "",
     };
     if !stt_env.is_empty() {
         let configured = cfg.voice.resolve_api_key().is_some() || cfg.voice.base_url.is_some();
-        let local = (!configured && cfg.voice.stt == SttKind::Openai && cfg.voice.local_fallback)
+        let implicit = !configured && cfg.voice.stt == SttKind::Openai && cfg.voice.local_fallback;
+        // An installed model is preferred over a server (building one loads nothing).
+        let engine = implicit
+            && ghosthand_voice::build_stt(&cfg.voice).is_ok_and(|s| s.name() == "local-engine");
+        let local = (implicit && !engine)
             .then(|| ghosthand_voice::detect_local_stt(&ghosthand_voice::LOCAL_STT_PORTS))
             .flatten();
-        if let Some(url) = local {
+        if engine {
+            r.add(
+                Level::Ok,
+                "speech-to-text",
+                "no key set: the built-in engine (an installed model) is used automatically and audio stays on this machine",
+            );
+        } else if let Some(url) = local {
             r.add(
                 Level::Ok,
                 "speech-to-text",
@@ -350,7 +431,7 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 if configured {
                     format!("{:?} backend: credentials found", cfg.voice.stt).to_lowercase()
                 } else {
-                    "no key and no local Whisper server found: voice mode is unavailable (typed tasks work). Set $OPENAI_API_KEY, or start whisper-server on 127.0.0.1:8178".to_string()
+                    "no key, no installed speech model and no local Whisper server found: voice mode is unavailable (typed tasks work). Set $OPENAI_API_KEY, run `ghosthand speech-model install` (needs a build with --features local-stt), or start whisper-server on 127.0.0.1:8178".to_string()
                 },
             );
         }

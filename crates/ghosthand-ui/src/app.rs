@@ -49,6 +49,7 @@ pub struct App {
     was_running: bool,
     we_minimized: bool,
     monitors: Vec<ghosthand_core::monitors::MonitorInfo>,
+    speech: crate::speech::SpeechModels,
 }
 
 impl App {
@@ -77,6 +78,7 @@ impl App {
             was_running: false,
             we_minimized: false,
             monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
+            speech: Default::default(),
         }
     }
 
@@ -705,17 +707,23 @@ impl App {
                             SttKind::Openai => "OpenAI-compatible",
                             SttKind::Gemini => "Gemini",
                             SttKind::Mock => "Mock",
+                            SttKind::Local => "Built-in (local model)",
                         })
                         .width(260.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Openai, "OpenAI-compatible");
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Gemini, "Gemini");
+                            ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Local, "Built-in (local model)");
                         });
                 });
                 field(ui, "Start on first words", Some("Before you finish"), |ui| {
                     ui.checkbox(&mut self.early_voice, "");
                 });
             });
+
+            ui.add_space(18.0);
+            let root = ghosthand_voice::models::model_root(self.cfg.voice.model_dir.as_deref());
+            self.speech.ui(ui, &root);
 
             ui.add_space(20.0);
             ui.horizontal(|ui| {
