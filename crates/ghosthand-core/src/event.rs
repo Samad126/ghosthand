@@ -1,0 +1,60 @@
+//! Events emitted by a running session (consumed by the CLI, SSE/WS API, overlay).
+
+use crate::action::{Action, ActionOutcome};
+use crate::frame::EncodedImage;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Pending,
+    Running,
+    Paused,
+    Finished,
+    Stopped,
+    Failed,
+}
+
+impl SessionState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Finished | Self::Stopped | Self::Failed)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    State {
+        state: SessionState,
+    },
+    /// The user steered the agent (text or transcribed voice).
+    UserMessage {
+        text: String,
+    },
+    /// Streaming model text.
+    Thinking {
+        text: String,
+    },
+    ActionStarted {
+        index: u64,
+        action: Action,
+    },
+    ActionFinished {
+        index: u64,
+        action: Action,
+        outcome: ActionOutcome,
+    },
+    /// A frame the agent looked at (only if the session asked for frames).
+    Frame {
+        image: EncodedImage,
+    },
+    Finished {
+        summary: String,
+    },
+    Stopped {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}

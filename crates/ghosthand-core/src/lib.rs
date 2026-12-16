@@ -1,0 +1,21 @@
+//! Core types and traits for Ghosthand — an open-source computer-use agent.
+
+pub mod action;
+pub mod config;
+pub mod error;
+pub mod event;
+pub mod executor;
+pub mod frame;
+pub mod geometry;
+pub mod mock;
+pub mod model;
+pub mod overlay;
+pub mod platform;
+pub mod safety;
+pub mod tools;
+
+pub use action::{Action, ActionOutcome, MouseButton};
+pub use config::{Config, ProviderKind, SpeedProfile};
+pub use error::{Error, Result};
+pub use frame::{EncodedImage, Frame};
+pub use geometry::{Point, Rect, ScreenInfo};
