@@ -3,11 +3,17 @@
 use ghosthand_core::config::{Config, ProviderKind, SttKind};
 use std::path::Path;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Level {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Level {
     Ok,
     Warn,
     Fail,
+}
+
+pub struct Check {
+    pub level: Level,
+    pub name: String,
+    pub detail: String,
 }
 
 struct Report {
@@ -26,6 +32,24 @@ fn env_set(name: &str) -> bool {
 
 /// Returns true when nothing failed.
 pub fn run(config_path: Option<&Path>) -> bool {
+    let rows = checks(config_path);
+    let mut failed = false;
+    for c in &rows {
+        let mark = match c.level {
+            Level::Ok => "✓",
+            Level::Warn => "!",
+            Level::Fail => {
+                failed = true;
+                "✗"
+            }
+        };
+        println!("{mark} {:<16} {}", c.name, c.detail);
+    }
+    !failed
+}
+
+/// Run every environment check.
+pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
     let mut r = Report { rows: vec![] };
 
     // Session type
@@ -211,17 +235,12 @@ pub fn run(config_path: Option<&Path>) -> bool {
         );
     }
 
-    let mut failed = false;
-    for (l, name, detail) in &r.rows {
-        let mark = match l {
-            Level::Ok => "✓",
-            Level::Warn => "!",
-            Level::Fail => {
-                failed = true;
-                "✗"
-            }
-        };
-        println!("{mark} {name:<16} {detail}");
-    }
-    !failed
+    r.rows
+        .into_iter()
+        .map(|(level, name, detail)| Check {
+            level,
+            name,
+            detail,
+        })
+        .collect()
 }

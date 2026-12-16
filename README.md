@@ -60,6 +60,18 @@ ghosthand listen --early         # speak a task; say "stop", "pause", "resume"; 
 
 The microphone is read through `arecord` / `parecord` (alsa-utils / pulseaudio-utils), so Ghosthand needs no native audio libraries to build.
 
+## Desktop app
+
+```bash
+cargo run --release -p ghosthand-ui     # binary: target/release/ghosthand-ui
+```
+
+A native window (pure Rust, `egui` — no web view) with three pages:
+
+* **Run** — describe a task, pick a speed, press Enter. A live activity list shows each action as it happens, and the panel on the right shows the last frame the agent saw with a marker on the point it touched. Type while it works to steer it; **Pause** / **Stop** are in the header. The window hides itself while the agent works so it doesn't end up in its own screenshots. **Listen** turns on voice.
+* **Settings** — provider, model, server URL, the key variable (or a key held in memory for the session), speed, privacy list of windows to never show, voice. **Save** writes the same config file the CLI uses; keys are never written to it.
+* **Check** — the same diagnostics as `ghosthand doctor`.
+
 ## The API
 
 ```bash
@@ -147,6 +159,7 @@ stt = "openai"                # openai (also whisper.cpp / Groq / any compatible
 | `ghosthand-mcp` | MCP server (stdio + HTTP) |
 | `ghosthand-sdk` | Typed Rust client |
 | `ghosthand-cli` | The `ghosthand` binary |
+| `ghosthand-ui` | The desktop app (`ghosthand-ui`) |
 
 Adding a platform means implementing the `Platform` trait; everything above it (safety, pacing, redaction, agent, APIs) is shared.
 

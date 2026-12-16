@@ -2,12 +2,12 @@
 
 mod act;
 mod display;
-mod doctor;
 mod setup;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{CommandFactory, Parser, Subcommand};
 use ghosthand_agent::{Agent, Session, StartOptions};
+use ghosthand_cli::doctor;
 use ghosthand_core::config::{Config, SttKind};
 use ghosthand_core::event::SessionState;
 use ghosthand_core::executor::Executor;
