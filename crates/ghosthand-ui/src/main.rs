@@ -5,6 +5,7 @@ mod engine;
 mod speech;
 mod theme;
 mod timeline;
+mod titlebar;
 mod widgets;
 
 fn main() -> eframe::Result {
@@ -18,6 +19,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Ghosthand")
+            // Ghosthand draws its own title bar (see titlebar.rs).
+            .with_decorations(false)
             .with_app_id("ghosthand")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([920.0, 600.0]),

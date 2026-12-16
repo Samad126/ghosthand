@@ -1032,6 +1032,12 @@ impl eframe::App for App {
         } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
             self.new_task();
         }
+        let badge = self.state_badge();
+        egui::Panel::top("titlebar")
+            .exact_size(crate::titlebar::HEIGHT)
+            .frame(Frame::new().fill(RAIL))
+            .show_separator_line(false)
+            .show(ui, |ui| crate::titlebar::show(ui, badge));
         egui::Panel::left("rail")
             .exact_size(204.0)
             .frame(Frame::new().fill(RAIL))
@@ -1049,6 +1055,7 @@ impl eframe::App for App {
                 Page::Settings => self.settings_page(ui),
                 Page::Check => self.check_page(ui),
             });
+        crate::titlebar::resize_edges(ui.ctx());
     }
 }
 
