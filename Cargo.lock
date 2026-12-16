@@ -397,6 +397,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghosthand-agent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "ghosthand-core",
+ "ghosthand-models",
+ "image",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ghosthand-core"
 version = "0.1.0"
 dependencies = [
