@@ -85,7 +85,7 @@ impl App {
             notice: None,
             was_running: false,
             we_minimized: false,
-            monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
+            monitors: ghosthand_platform::query_monitors(None).unwrap_or_default(),
             speech: Default::default(),
             focus_input: false,
             hotkey_text: String::new(),
@@ -264,8 +264,8 @@ impl App {
                             self.page = page;
                             if page == Page::Settings {
                                 // Docking/undocking changes the list; re-read it each visit.
-                                self.monitors = ghosthand_platform::x11::query_monitors(None)
-                                    .unwrap_or_default();
+                                self.monitors =
+                                    ghosthand_platform::query_monitors(None).unwrap_or_default();
                             }
                             if page == Page::Check
                                 && !self.checking

@@ -21,14 +21,9 @@ pub struct InstanceState {
     pub started_ms: u64,
 }
 
-/// `$XDG_RUNTIME_DIR/ghosthand` (per-user, tmpfs, cleared at logout), else a private directory
-/// under the system temp dir named after the user.
+/// The per-user instance directory (see [`ghosthand_core::paths::runtime_dir`]).
 pub fn default_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-        return PathBuf::from(d).join("ghosthand");
-    }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    std::env::temp_dir().join(format!("ghosthand-{user}"))
+    ghosthand_core::paths::runtime_dir()
 }
 
 #[cfg(unix)]

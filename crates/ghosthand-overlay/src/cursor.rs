@@ -9,7 +9,6 @@ use ghosthand_core::Result;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
-use x11rb::protocol::xproto::EventMask;
 
 pub const W: u32 = 176;
 pub const H: u32 = 100;
@@ -134,7 +133,7 @@ pub struct AiCursor {
 
 impl AiCursor {
     pub fn start(display: Option<&str>) -> Result<Self> {
-        let surf = Surface::new(display, W, H, EventMask::EXPOSURE)?;
+        let surf = Surface::new(display, W, H, false)?;
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ghosthand-ai-cursor".into())

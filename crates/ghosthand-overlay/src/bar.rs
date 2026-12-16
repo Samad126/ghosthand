@@ -2,7 +2,7 @@
 
 use crate::font;
 use crate::md;
-use crate::surface::Surface;
+use crate::surface::{Surface, SurfaceEvent};
 use ghosthand_core::geometry::Rect;
 use ghosthand_core::overlay::Color;
 use ghosthand_core::Result;
@@ -11,8 +11,6 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
-use x11rb::protocol::xproto::EventMask;
-use x11rb::protocol::Event;
 
 pub const W: u32 = 720;
 pub const H: u32 = 48;
@@ -352,12 +350,7 @@ impl TopBar {
         on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
         on_mute: Arc<Mutex<Option<MuteCallback>>>,
     ) -> Result<Self> {
-        let surf = Surface::new(
-            display,
-            W,
-            MAX_H,
-            EventMask::BUTTON_PRESS | EventMask::EXPOSURE,
-        )?;
+        let surf = Surface::new(display, W, MAX_H, true)?;
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ghosthand-top-bar".into())
@@ -524,8 +517,8 @@ fn run(
             }
         }
         for ev in surf.events()? {
-            if let Event::ButtonPress(b) = ev {
-                let p = ghosthand_core::Point::new(b.event_x as i32, b.event_y as i32);
+            let SurfaceEvent::Press(p) = ev;
+            {
                 if st.prompt.is_none() && st.reply_lines().is_some() {
                     st.reply = None;
                     reply_until = None;
