@@ -298,12 +298,21 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
     }
 
     // Voice
-    match ghosthand_voice::mic::detect_recorder(None) {
-        Some(c) => r.add(Level::Ok, "microphone", format!("recorder: {}", c[0])),
-        None => r.add(
+    match (
+        ghosthand_voice::mic::detect_recorder(None),
+        ghosthand_voice::mic::native_input_name(),
+    ) {
+        (Some(c), _) => r.add(Level::Ok, "microphone", format!("recorder: {}", c[0])),
+        (None, Some(name)) => r.add(Level::Ok, "microphone", format!("input device: {name}")),
+        (None, None) if cfg!(target_os = "linux") => r.add(
             Level::Warn,
             "microphone",
             "no arecord/parecord found (install alsa-utils or pulseaudio-utils for voice mode)",
+        ),
+        (None, None) => r.add(
+            Level::Warn,
+            "microphone",
+            "no microphone found (check the system sound settings and that Ghosthand may use the microphone)",
         ),
     }
 
@@ -383,6 +392,14 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
         let player = ghosthand_voice::tts::detect_player();
         match (local, player) {
             (Some(c), _) => r.add(Level::Ok, "spoken replies", format!("speech command: {}", c[0])),
+            (None, _) if ghosthand_voice::tts::builtin_voice().is_some() => r.add(
+                Level::Ok,
+                "spoken replies",
+                format!(
+                    "built-in voice: {}",
+                    ghosthand_voice::tts::builtin_voice().unwrap_or_default()
+                ),
+            ),
             (None, Some(p)) => r.add(
                 Level::Ok,
                 "spoken replies",

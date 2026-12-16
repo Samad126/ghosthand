@@ -32,3 +32,6 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18.2"

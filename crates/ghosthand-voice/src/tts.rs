@@ -41,10 +41,71 @@ pub fn detect_speech_command(custom: Option<&str>) -> Option<Vec<String>> {
     .map(|c| c.iter().map(|s| s.to_string()).collect())
 }
 
+/// What the Windows speech synthesizer (SAPI) runs. The text never becomes part of the script:
+/// it travels in an environment variable and the script only reads it, so nothing that is said
+/// can be executed.
+const SAPI_SCRIPT: &str = "Add-Type -AssemblyName System.Speech; \
+    $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+    $s.Speak($env:GHOSTHAND_SAY)";
+
+/// Plays the WAV file named by `GHOSTHAND_WAV`.
+const WAV_SCRIPT: &str = "(New-Object System.Media.SoundPlayer $env:GHOSTHAND_WAV).PlaySync()";
+
+/// The marker `detect_player` returns on Windows, where playback is a PowerShell script.
+const POWERSHELL_PLAYER: &str = "@powershell";
+
+fn powershell() -> Option<&'static str> {
+    ["powershell.exe", "pwsh.exe"]
+        .into_iter()
+        .find(|p| on_path(p))
+}
+
+/// Run a fixed PowerShell script with one value handed over in an environment variable.
+async fn run_powershell(script: &str, var: &str, value: &str) -> Result<()> {
+    let exe = powershell().ok_or_else(|| Error::Unsupported("PowerShell was not found".into()))?;
+    let status = Command::new(exe)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env(var, value)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(|e| Error::platform(format!("cannot run {exe}: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::platform(format!("{exe} exited with {status}")))
+    }
+}
+
+/// Speaks with the Windows built-in voice (SAPI), no extra software needed.
+pub struct SapiTts;
+
+#[async_trait]
+impl Tts for SapiTts {
+    fn name(&self) -> &str {
+        "windows-sapi"
+    }
+    async fn speak(&self, text: &str) -> Result<()> {
+        run_powershell(SAPI_SCRIPT, "GHOSTHAND_SAY", text).await
+    }
+}
+
+/// The voice that is built into the operating system and needs no program (for `doctor`).
+pub fn builtin_voice() -> Option<&'static str> {
+    (cfg!(windows) && powershell().is_some()).then_some("Windows speech (SAPI)")
+}
+
 /// Audio player that would be used for WAV data (for `doctor`).
 pub fn detect_player() -> Option<Vec<String>> {
+    if cfg!(windows) && powershell().is_some() {
+        return Some(vec![POWERSHELL_PLAYER.into()]);
+    }
     [
         &["aplay", "-q"][..],
+        &["afplay"],
         &["paplay"],
         &["pw-play"],
         &["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"],
@@ -194,6 +255,9 @@ impl Tts for OpenAiTts {
         let path = std::env::temp_dir().join(format!("ghosthand-tts-{}.wav", uuid::Uuid::new_v4()));
         std::fs::write(&path, &wav)?;
         let _guard = TempFile(path.clone());
+        if self.player.first().map(String::as_str) == Some(POWERSHELL_PLAYER) {
+            return run_powershell(WAV_SCRIPT, "GHOSTHAND_WAV", &path.to_string_lossy()).await;
+        }
         run(&self.player, Some(&path.to_string_lossy())).await
     }
 }
@@ -220,11 +284,17 @@ pub fn build_tts(cfg: &VoiceConfig) -> Result<Option<Arc<dyn Tts>>> {
     if !cfg.speak {
         return Ok(None);
     }
-    let local = || detect_speech_command(cfg.tts_command.as_deref());
+    // Your own command first; otherwise a program the system has; on Windows its built-in voice.
+    let local = || -> Option<Arc<dyn Tts>> {
+        if let Some(c) = detect_speech_command(cfg.tts_command.as_deref()) {
+            return Some(Arc::new(CommandTts::new(c)));
+        }
+        (cfg!(windows) && powershell().is_some()).then(|| Arc::new(SapiTts) as Arc<dyn Tts>)
+    };
     let remote = || -> Result<Arc<dyn Tts>> {
         let player = detect_player().ok_or_else(|| {
             Error::Unsupported(
-                "no audio player found: install alsa-utils (aplay) or pulseaudio-utils (paplay)"
+                "no audio player found: install alsa-utils (aplay) or pulseaudio-utils (paplay) (Linux)"
                     .into(),
             )
         })?;
@@ -249,15 +319,15 @@ pub fn build_tts(cfg: &VoiceConfig) -> Result<Option<Arc<dyn Tts>>> {
         )))
     };
     let tts: Arc<dyn Tts> = match cfg.tts {
-        TtsKind::Command => Arc::new(CommandTts::new(local().ok_or_else(|| {
+        TtsKind::Command => local().ok_or_else(|| {
             Error::Unsupported(
                 "no speech command found: install spd-say / espeak-ng, or set voice.tts_command"
                     .into(),
             )
-        })?)),
+        })?,
         TtsKind::Openai => remote()?,
         TtsKind::Auto => match local() {
-            Some(c) => Arc::new(CommandTts::new(c)),
+            Some(t) => t,
             None => remote()?,
         },
     };
