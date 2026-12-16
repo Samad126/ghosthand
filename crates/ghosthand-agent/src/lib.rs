@@ -373,7 +373,7 @@ impl Runner {
             index,
             action: real_action.clone(),
         });
-        self.status(format!("Ghosthand: {}", real_action.name()));
+        self.status(describe(&real_action));
 
         let result = if let Action::Wait { ms } = &real_action {
             // Waiting is done here (not on a worker thread) so a steering message, a stop request
@@ -483,7 +483,7 @@ impl Runner {
                 );
             }
             prune_images(&mut history, KEEP_IMAGES);
-            self.status("Ghosthand: thinking…");
+            self.status("Thinking…");
 
             let req = ModelRequest {
                 system: Some(system.clone()),
@@ -526,6 +526,7 @@ impl Runner {
             let mut finished: Option<String> = None;
             let mut fresh_screenshot = false;
             let mut stop_reason = None;
+            let mut last_bar = std::time::Instant::now();
 
             loop {
                 enum Ev {
@@ -555,6 +556,10 @@ impl Runner {
                     Ev::Chunk(Some(Ok(chunk))) => match chunk {
                         ModelChunk::TextDelta(t) => {
                             text.push_str(&t);
+                            if last_bar.elapsed() > std::time::Duration::from_millis(250) {
+                                last_bar = std::time::Instant::now();
+                                self.status(tail(&text, 90));
+                            }
                             self.shared.emit(Event::Thinking { text: t });
                         }
                         ModelChunk::Done { stop_reason: r, .. } => {
@@ -683,5 +688,33 @@ impl Runner {
             "reached the step limit ({})",
             self.max_steps
         )))
+    }
+}
+
+/// Short human description of an action for the top bar.
+fn describe(a: &Action) -> String {
+    match a {
+        Action::Click { x, y, .. } => format!("Clicking at {x}, {y}"),
+        Action::MouseMove { x, y } => format!("Moving to {x}, {y}"),
+        Action::Drag { .. } => "Dragging".into(),
+        Action::Scroll { dy, .. } => format!("Scrolling {}", if *dy < 0 { "up" } else { "down" }),
+        Action::Type { text } => format!("Typing “{}”", tail(text, 40)),
+        Action::Key { keys } => format!("Pressing {keys}"),
+        Action::Wait { ms } => format!("Waiting {ms} ms"),
+        Action::Screenshot { .. } => "Looking at the screen".into(),
+        Action::OpenUrl { .. } => "Opening a link".into(),
+        other => other.name().replace('_', " "),
+    }
+}
+
+/// The last `n` characters of `s` on one line, with a leading ellipsis if cut.
+fn tail(s: &str, n: usize) -> String {
+    let one: String = s.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+    let one = one.trim();
+    let count = one.chars().count();
+    if count <= n {
+        one.to_string()
+    } else {
+        format!("…{}", one.chars().skip(count - n).collect::<String>())
     }
 }

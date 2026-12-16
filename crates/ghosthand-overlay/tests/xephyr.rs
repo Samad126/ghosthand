@@ -4,7 +4,7 @@ use ghosthand_core::action::MouseButton;
 use ghosthand_core::geometry::{Point, Rect};
 use ghosthand_core::overlay::{Color, Overlay, OverlayItem};
 use ghosthand_core::platform::Platform;
-use ghosthand_overlay::render::stop_button_rect;
+use ghosthand_overlay::bar;
 use ghosthand_overlay::X11Overlay;
 use ghosthand_platform::x11::X11Platform;
 use std::process::{Child, Command, Stdio};
@@ -15,6 +15,10 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+
+const SW: u32 = 1024;
+const SH: u32 = 600;
+const BONE: [u8; 3] = [227, 223, 211];
 
 struct Server {
     child: Child,
@@ -30,7 +34,14 @@ impl Drop for Server {
 fn start(num: u32) -> Option<Server> {
     let display = format!(":{num}");
     let child = Command::new("Xephyr")
-        .args([&display, "-screen", "640x480", "-ac", "-br", "-noreset"])
+        .args([
+            &display,
+            "-screen",
+            &format!("{SW}x{SH}"),
+            "-ac",
+            "-br",
+            "-noreset",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -47,7 +58,7 @@ fn start(num: u32) -> Option<Server> {
 }
 
 fn wait_for(mut f: impl FnMut() -> bool) -> bool {
-    for _ in 0..100 {
+    for _ in 0..120 {
         if f() {
             return true;
         }
@@ -56,8 +67,12 @@ fn wait_for(mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
+fn is_bone(p: [u8; 4]) -> bool {
+    p[..3] == BONE
+}
+
 #[test]
-fn overlay_draws_shaped_and_clicks_through() {
+fn overlay_end_to_end() {
     let Some(server) = start(96) else {
         eprintln!("Xephyr not available; skipping");
         return;
@@ -75,8 +90,8 @@ fn overlay_draws_shaped_and_clicks_through() {
         root,
         0,
         0,
-        640,
-        480,
+        SW as u16,
+        SH as u16,
         0,
         WindowClass::INPUT_OUTPUT,
         0,
@@ -89,8 +104,10 @@ fn overlay_draws_shaped_and_clicks_through() {
     c.flush().unwrap();
     c.get_input_focus().unwrap().reply().unwrap();
     std::thread::sleep(Duration::from_millis(100));
-    let before = platform.capture(None).unwrap();
-    assert_eq!(before.pixel(100, 100), [255, 255, 255, 255]);
+    assert_eq!(
+        platform.capture(None).unwrap().pixel(100, 100),
+        [255, 255, 255, 255]
+    );
 
     let overlay = X11Overlay::start(Some(&server.display)).unwrap();
     let stops = Arc::new(AtomicUsize::new(0));
@@ -99,7 +116,7 @@ fn overlay_draws_shaped_and_clicks_through() {
         s2.fetch_add(1, Ordering::SeqCst);
     });
 
-    // --- a box outline: edge is coloured, interior still shows the app underneath
+    // --- a box outline: edge is coloured, interior still shows the app underneath; clicks pass through
     let green = Color(0, 200, 0, 255);
     overlay
         .draw(OverlayItem::Box {
@@ -112,15 +129,11 @@ fn overlay_draws_shaped_and_clicks_through() {
         wait_for(|| platform.capture(None).unwrap().pixel(100, 160)[..3] == [0, 200, 0]),
         "box edge never appeared"
     );
-    let f = platform.capture(None).unwrap();
     assert_eq!(
-        f.pixel(200, 160),
+        platform.capture(None).unwrap().pixel(200, 160),
         [255, 255, 255, 255],
         "interior must not be covered"
     );
-    assert_eq!(f.pixel(10, 10), [255, 255, 255, 255]);
-
-    // --- click-through: pressing on the overlay's own pixels reaches the app window
     platform.mouse_move(Point::new(100, 160)).unwrap();
     platform.mouse_button(MouseButton::Left, true).unwrap();
     platform.mouse_button(MouseButton::Left, false).unwrap();
@@ -128,49 +141,99 @@ fn overlay_draws_shaped_and_clicks_through() {
         wait_for(|| matches!(c.poll_for_event(), Ok(Some(Event::ButtonPress(_))))),
         "click did not pass through"
     );
-    assert_eq!(stops.load(Ordering::SeqCst), 0);
 
-    // --- highlights expire by themselves
+    // --- AI cursor: appears at its first target, then glides to the next
     overlay
-        .draw(OverlayItem::Highlight {
-            at: Point::new(500, 300),
-            color: Color(255, 0, 0, 255),
+        .draw(OverlayItem::Cursor {
+            at: Point::new(300, 400),
         })
         .unwrap();
-    assert!(wait_for(|| platform.capture(None).unwrap().pixel(520, 300)
-        [..3]
-        == [255, 0, 0]));
     assert!(
-        wait_for(|| platform.capture(None).unwrap().pixel(520, 300)[..3] == [255, 255, 255]),
-        "highlight did not expire"
+        wait_for(|| is_bone(platform.capture(None).unwrap().pixel(303, 408))),
+        "AI cursor never appeared"
+    );
+    overlay
+        .draw(OverlayItem::Cursor {
+            at: Point::new(700, 200),
+        })
+        .unwrap();
+    assert!(
+        wait_for(|| is_bone(platform.capture(None).unwrap().pixel(703, 208))),
+        "AI cursor never arrived"
+    );
+    assert!(
+        !is_bone(platform.capture(None).unwrap().pixel(303, 408)),
+        "old position should be vacated"
+    );
+    // The cursor window never steals clicks either.
+    while let Ok(Some(_)) = c.poll_for_event() {}
+    platform.mouse_move(Point::new(703, 208)).unwrap();
+    platform.mouse_button(MouseButton::Left, true).unwrap();
+    platform.mouse_button(MouseButton::Left, false).unwrap();
+    assert!(
+        wait_for(|| matches!(c.poll_for_event(), Ok(Some(Event::ButtonPress(_))))),
+        "AI cursor blocked a click"
     );
 
-    // --- status text appears, and is replaced rather than stacked
+    // --- click ripple: a ring appears around the target and then goes away
     overlay
-        .draw(OverlayItem::Status {
-            text: "First".into(),
+        .draw(OverlayItem::Click {
+            at: Point::new(700, 200),
         })
         .unwrap();
-    overlay
-        .draw(OverlayItem::Status {
-            text: "Second".into(),
-        })
-        .unwrap();
-    assert!(wait_for(|| {
-        let f = platform.capture(Some(Rect::new(0, 0, 640, 40))).unwrap();
-        f.rgba.chunks(4).any(|p| p[..3] == [24, 24, 32])
-    }));
+    let ring_seen = wait_for(|| {
+        let f = platform.capture(Some(Rect::new(660, 196, 36, 8))).unwrap();
+        f.rgba.chunks(4).any(|p| p[..3] == BONE)
+    });
+    assert!(ring_seen, "ripple never showed");
+    assert!(
+        wait_for(|| {
+            let f = platform.capture(Some(Rect::new(660, 196, 36, 8))).unwrap();
+            f.rgba.chunks(4).all(|p| p[..3] != BONE)
+        }),
+        "ripple did not finish"
+    );
 
-    // --- Stop button: visible, clickable, and the only part that takes clicks
+    // --- top bar: text + Stop button, centred, and the only clickable part
+    overlay
+        .draw(OverlayItem::Bar {
+            text: "Clicking at 700, 200".into(),
+        })
+        .unwrap();
+    let (bx, by) = bar::position(SW);
+    assert!(
+        wait_for(|| platform
+            .capture(Some(Rect::new(bx + 300, by + 4, 40, 4)))
+            .unwrap()
+            .pixel(5, 1)[..3]
+            == [24, 24, 32]),
+        "bar never appeared"
+    );
+    assert_eq!(
+        platform.capture(None).unwrap().pixel(5, 5),
+        [255, 255, 255, 255],
+        "bar must not cover the rest of the screen"
+    );
+    // text is drawn (light pixels inside the bar's text area)
+    let f = platform
+        .capture(Some(Rect::new(bx + 50, by + 12, 200, 24)))
+        .unwrap();
+    assert!(
+        f.rgba.chunks(4).any(|p| p[0] > 180 && p[1] > 180),
+        "no text pixels in the bar"
+    );
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+
     overlay.set_stop_button(true).unwrap();
-    let r = stop_button_rect(640, 480);
+    let r = bar::stop_rect();
     assert!(wait_for(|| platform
         .capture(None)
         .unwrap()
-        .pixel((r.x + 6) as u32, (r.y + 6) as u32)[..3]
-        == [200, 40, 40]));
-    let p = r.center();
-    platform.mouse_move(Point::new(r.x + 6, p.y)).unwrap();
+        .pixel((bx + r.x + 6) as u32, (by + r.y + 6) as u32)[..3]
+        == [224, 93, 79]));
+    platform
+        .mouse_move(Point::new(bx + r.x + 10, by + r.y + 14))
+        .unwrap();
     platform.mouse_button(MouseButton::Left, true).unwrap();
     platform.mouse_button(MouseButton::Left, false).unwrap();
     assert!(
@@ -178,17 +241,34 @@ fn overlay_draws_shaped_and_clicks_through() {
         "stop callback not invoked"
     );
 
+    // --- listening shows the red mic dot even with no text
+    overlay
+        .draw(OverlayItem::Bar {
+            text: String::new(),
+        })
+        .unwrap();
+    overlay.set_listening(true);
+    assert!(
+        wait_for(|| platform
+            .capture(None)
+            .unwrap()
+            .pixel((bx + 27) as u32, (by + 24) as u32)[..3]
+            == [224, 93, 79]),
+        "mic indicator missing"
+    );
+    overlay.set_listening(false);
+
     // --- clearing removes everything
     overlay.set_stop_button(false).unwrap();
     overlay.clear().unwrap();
-    assert!(wait_for(
-        || platform.capture(None).unwrap().pixel(100, 160) == [255, 255, 255, 255]
-    ));
-    let f = platform.capture(None).unwrap();
     assert!(
-        f.rgba.chunks(4).all(|p| p[..3] == [255, 255, 255]),
-        "something is still drawn"
+        wait_for(|| platform
+            .capture(None)
+            .unwrap()
+            .rgba
+            .chunks(4)
+            .all(|p| p[..3] == [255, 255, 255])),
+        "something is still drawn after clear()"
     );
-
     overlay.shutdown();
 }

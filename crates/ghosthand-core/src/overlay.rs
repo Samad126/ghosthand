@@ -47,8 +47,14 @@ pub enum OverlayItem {
         #[serde(default = "accent")]
         color: Color,
     },
-    /// Persistent status line ("what I'm doing"), shown at the top of the screen.
+    /// Persistent status line ("what I'm doing"), shown in the top bar.
     Status { text: String },
+    /// The AI's own pointer: glides to `at` and stays there (distinct from the user's cursor).
+    Cursor { at: Point },
+    /// A click ripple at `at` (the AI cursor jumps there first if it is elsewhere).
+    Click { at: Point },
+    /// Text for the floating top bar: the current action, thought or live transcript.
+    Bar { text: String },
 }
 
 pub type OverlayId = u64;

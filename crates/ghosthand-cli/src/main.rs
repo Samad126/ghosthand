@@ -309,8 +309,15 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, early: bool) -> Result<E
         "Listening… speak a task. Say \"stop\" to stop, or press Escape twice. Ctrl+C to quit."
     );
     let (etx, mut erx) = mpsc::unbounded_channel();
+    if let Some(o) = &screen.x11 {
+        o.set_listening(true);
+    }
+    let bar = screen.overlay.clone();
     let printer = tokio::spawn(async move {
         while let Some(e) = erx.recv().await {
+            if let VoiceEvent::Partial(t) | VoiceEvent::Transcript(t) = &e {
+                let _ = bar.draw(ghosthand_core::overlay::OverlayItem::Bar { text: t.clone() });
+            }
             match e {
                 VoiceEvent::SpeechStart => {}
                 VoiceEvent::Partial(t) => println!("… {t}"),
@@ -330,6 +337,9 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, early: bool) -> Result<E
     }
     mic.stop();
     printer.abort();
+    if let Some(o) = &screen.x11 {
+        o.set_listening(false);
+    }
     if let Some(s) = current.lock().unwrap().as_ref() {
         s.stop("listen ended");
     }

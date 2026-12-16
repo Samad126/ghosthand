@@ -173,6 +173,11 @@ impl Executor {
         Ok(frame)
     }
 
+    /// Point the AI cursor at `p` (best effort: overlay failures never affect the action).
+    fn show_cursor(&self, p: Point) {
+        let _ = self.overlay.draw(OverlayItem::Cursor { at: p });
+    }
+
     fn move_smooth(&self, to: Point) -> Result<()> {
         let ms = if self.mouse_speed <= 0.0 {
             0
@@ -271,6 +276,7 @@ impl Executor {
 
         match action {
             Action::MouseMove { x, y } => {
+                self.show_cursor(Point::new(*x, *y));
                 self.move_smooth(Point::new(*x, *y))?;
                 Ok(ActionOutcome::ok())
             }
@@ -281,10 +287,7 @@ impl Executor {
                 count,
             } => {
                 let at = Point::new(*x, *y);
-                let _ = self.overlay.draw(OverlayItem::Highlight {
-                    at,
-                    color: crate::overlay::Color::ACCENT,
-                });
+                self.show_cursor(at);
                 self.move_smooth(at)?;
                 for i in 0..(*count).clamp(1, 3) {
                     if i > 0 {
@@ -292,6 +295,7 @@ impl Executor {
                     }
                     self.platform.mouse_button(*button, true)?;
                     self.platform.mouse_button(*button, false)?;
+                    let _ = self.overlay.draw(OverlayItem::Click { at });
                 }
                 Ok(ActionOutcome::ok())
             }
@@ -301,16 +305,19 @@ impl Executor {
                 to_x,
                 to_y,
             } => {
+                self.show_cursor(Point::new(*from_x, *from_y));
                 self.move_smooth(Point::new(*from_x, *from_y))?;
                 self.platform.mouse_button(MouseButton::Left, true)?;
-                let res = self
-                    .sleep(Duration::from_millis(30))
-                    .and_then(|_| self.move_smooth(Point::new(*to_x, *to_y)));
+                let res = self.sleep(Duration::from_millis(30)).and_then(|_| {
+                    self.show_cursor(Point::new(*to_x, *to_y));
+                    self.move_smooth(Point::new(*to_x, *to_y))
+                });
                 self.platform.mouse_button(MouseButton::Left, false)?;
                 res?;
                 Ok(ActionOutcome::ok())
             }
             Action::Scroll { x, y, dx, dy } => {
+                self.show_cursor(Point::new(*x, *y));
                 self.move_smooth(Point::new(*x, *y))?;
                 self.platform.scroll(*dx, *dy)?;
                 Ok(ActionOutcome::ok())

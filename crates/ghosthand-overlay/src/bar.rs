@@ -1,0 +1,352 @@
+//! The floating top bar: a mic indicator, what Ghosthand is doing (or hearing), and Stop.
+
+use crate::font;
+use crate::surface::Surface;
+use ghosthand_core::geometry::Rect;
+use ghosthand_core::overlay::Color;
+use ghosthand_core::Result;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use x11rb::protocol::xproto::EventMask;
+use x11rb::protocol::Event;
+
+pub const W: u32 = 720;
+pub const H: u32 = 48;
+pub const TOP_MARGIN: i32 = 12;
+
+const FILL: Color = Color(24, 24, 32, 255);
+const EDGE: Color = Color(66, 70, 78, 255);
+const TEXT: Color = Color(231, 229, 223, 255);
+const MUTED: Color = Color(141, 146, 152, 255);
+const BONE: Color = Color(227, 223, 211, 255);
+const STOP: Color = Color(224, 93, 79, 255);
+const INK: Color = Color(26, 14, 12, 255);
+
+/// Where the Stop button sits inside the bar window.
+pub fn stop_rect() -> Rect {
+    Rect::new(W as i32 - 98, 9, 84, 30)
+}
+
+/// Where the bar window sits on a screen of the given width.
+pub fn position(screen_w: u32) -> (i32, i32) {
+    (((screen_w as i32 - W as i32) / 2).max(0), TOP_MARGIN)
+}
+
+fn paint(c: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c.0, c.1, c.2, 255);
+    p.anti_alias = true;
+    p
+}
+
+fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BarState {
+    pub text: String,
+    pub listening: bool,
+    pub stop: bool,
+}
+
+impl BarState {
+    pub fn visible(&self) -> bool {
+        !self.text.is_empty() || self.listening
+    }
+}
+
+/// `pulse` in 0..1 animates the mic ring while listening.
+pub fn render(s: &BarState, pulse: f32) -> Pixmap {
+    let mut pm = Pixmap::new(W, H).expect("pixmap");
+    let (w, h) = (W as f32, H as f32);
+    if let Some(p) = rrect(0.5, 0.5, w - 1.0, h - 1.0, h / 2.0 - 0.5) {
+        pm.fill_path(
+            &p,
+            &paint(FILL),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        pm.stroke_path(
+            &p,
+            &paint(EDGE),
+            &Stroke {
+                width: 1.0,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+    // Indicator: pulsing red while listening, a steady bone dot while working.
+    let (cx, cy) = (27.0, h / 2.0);
+    let mut pb = PathBuilder::new();
+    if s.listening {
+        pb.push_circle(cx, cy, 5.5);
+        if let Some(p) = pb.finish() {
+            pm.fill_path(
+                &p,
+                &paint(STOP),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+        let mut pb = PathBuilder::new();
+        pb.push_circle(cx, cy, 8.0 + pulse * 5.0);
+        if let Some(p) = pb.finish() {
+            pm.stroke_path(
+                &p,
+                &paint(STOP),
+                &Stroke {
+                    width: (2.0 - pulse * 1.2).max(0.8),
+                    ..Default::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
+    } else {
+        pb.push_circle(cx, cy, 4.0);
+        if let Some(p) = pb.finish() {
+            pm.fill_path(
+                &p,
+                &paint(BONE),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    let right = if s.stop { w - 112.0 } else { w - 26.0 };
+    let max_w = right - 50.0;
+    let (text, color) = if s.text.is_empty() {
+        ("Listening…".to_string(), MUTED)
+    } else {
+        (s.text.clone(), TEXT)
+    };
+    font::draw(
+        &mut pm,
+        50.0,
+        h / 2.0,
+        15.0,
+        &font::fit(&text, 15.0, max_w),
+        color,
+    );
+    if s.stop {
+        let r = stop_rect();
+        if let Some(p) = rrect(r.x as f32, r.y as f32, r.width as f32, r.height as f32, 7.0) {
+            pm.fill_path(
+                &p,
+                &paint(STOP),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+        let tw = font::measure("Stop", 14.0);
+        font::draw(
+            &mut pm,
+            r.x as f32 + (r.width as f32 - tw) / 2.0,
+            r.y as f32 + r.height as f32 / 2.0,
+            14.0,
+            "Stop",
+            INK,
+        );
+    }
+    pm
+}
+
+type StopCallback = Box<dyn Fn() + Send + Sync>;
+
+enum Cmd {
+    Text(String),
+    Listening(bool),
+    Stop(bool),
+    Quit,
+}
+
+pub struct TopBar {
+    tx: Sender<Cmd>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TopBar {
+    pub fn start(display: Option<&str>, on_stop: Arc<Mutex<Option<StopCallback>>>) -> Result<Self> {
+        let surf = Surface::new(display, W, H, EventMask::BUTTON_PRESS | EventMask::EXPOSURE)?;
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("ghosthand-top-bar".into())
+            .spawn(move || {
+                if let Err(e) = run(surf, rx, on_stop) {
+                    tracing::error!("top bar stopped: {e}");
+                }
+            })
+            .map_err(ghosthand_core::Error::platform)?;
+        Ok(Self {
+            tx,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn set_text(&self, t: impl Into<String>) {
+        let _ = self.tx.send(Cmd::Text(t.into()));
+    }
+
+    pub fn set_listening(&self, on: bool) {
+        let _ = self.tx.send(Cmd::Listening(on));
+    }
+
+    pub fn set_stop_visible(&self, on: bool) {
+        let _ = self.tx.send(Cmd::Stop(on));
+    }
+}
+
+impl Drop for TopBar {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Cmd::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn run(
+    mut surf: Surface,
+    rx: mpsc::Receiver<Cmd>,
+    on_stop: Arc<Mutex<Option<StopCallback>>>,
+) -> Result<()> {
+    let mut st = BarState::default();
+    let (x, y) = position(surf.screen.0);
+    surf.move_to(x, y)?;
+    let mut dirty = false;
+    let started = Instant::now();
+    let quit = AtomicBool::new(false);
+    while !quit.load(Ordering::SeqCst) {
+        let wait = if st.listening {
+            Duration::from_millis(60)
+        } else {
+            Duration::from_millis(150)
+        };
+        match rx.recv_timeout(wait) {
+            Ok(first) => {
+                let mut cmds = vec![first];
+                while let Ok(c) = rx.try_recv() {
+                    cmds.push(c);
+                }
+                for c in cmds {
+                    match c {
+                        Cmd::Text(t) => st.text = t,
+                        Cmd::Listening(l) => st.listening = l,
+                        Cmd::Stop(s) => st.stop = s,
+                        Cmd::Quit => quit.store(true, Ordering::SeqCst),
+                    }
+                }
+                dirty = true;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if st.listening && st.visible() {
+                    dirty = true; // pulse animation
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if dirty {
+            dirty = false;
+            if st.visible() {
+                let pulse = (started.elapsed().as_secs_f32() * 1.1) % 1.0;
+                surf.present(&render(&st, pulse))?;
+                surf.set_input(&if st.stop { vec![stop_rect()] } else { vec![] })?;
+                surf.show()?;
+            } else {
+                surf.hide()?;
+            }
+        }
+        for ev in surf.events()? {
+            if let Event::ButtonPress(b) = ev {
+                let p = ghosthand_core::Point::new(b.event_x as i32, b.event_y as i32);
+                if st.stop && stop_rect().contains(p) {
+                    if let Some(cb) = on_stop.lock().unwrap().as_ref() {
+                        cb();
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(pm: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * pm.width() + x) * 4) as usize;
+        pm.data()[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn pill_shape_and_stop_button() {
+        let s = BarState {
+            text: "Clicking at 10, 20".into(),
+            listening: false,
+            stop: true,
+        };
+        let pm = render(&s, 0.0);
+        assert_eq!(px(&pm, 0, 0)[3], 0, "corner is cut by the pill");
+        assert_eq!(px(&pm, W / 2, H / 2)[3], 255, "body is filled");
+        let r = stop_rect();
+        assert_eq!(
+            px(&pm, (r.x + 4) as u32, (r.y + 4) as u32)[..3],
+            [224, 93, 79]
+        );
+        let no_stop = render(
+            &BarState {
+                stop: false,
+                ..s.clone()
+            },
+            0.0,
+        );
+        assert_eq!(
+            px(&no_stop, (r.x + 4) as u32, (r.y + 4) as u32)[..3],
+            [24, 24, 32]
+        );
+    }
+
+    #[test]
+    fn listening_dot_is_red_and_pulses() {
+        let s = BarState {
+            text: String::new(),
+            listening: true,
+            stop: false,
+        };
+        let a = render(&s, 0.0);
+        let b = render(&s, 0.9);
+        assert_eq!(px(&a, 27, 24)[..3], [224, 93, 79]);
+        assert_ne!(a.data(), b.data());
+        assert!(s.visible());
+        assert!(!BarState::default().visible());
+    }
+
+    #[test]
+    fn centred_position() {
+        assert_eq!(position(1920), (600, TOP_MARGIN));
+        assert_eq!(position(300).0, 0);
+    }
+}
