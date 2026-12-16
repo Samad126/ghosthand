@@ -10,6 +10,7 @@ pub const OPERATIONS: &[(&str, &str)] = &[
     ("get", "/v1/config"),
     ("get", "/v1/screen"),
     ("get", "/v1/screen/info"),
+    ("get", "/v1/monitors"),
     ("post", "/v1/actions"),
     ("post", "/v1/actions/batch"),
     ("get", "/v1/windows"),
@@ -120,6 +121,7 @@ pub fn spec() -> Value {
         {"name": "region", "in": "query", "schema": {"type": "string", "example": "x,y,width,height"}},
         {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["png", "jpeg"]}},
         {"name": "max_side", "in": "query", "schema": {"type": "integer"}},
+        {"name": "monitor", "in": "query", "schema": {"type": "string", "example": "2"}, "description": "Monitor number from 1, primary, pointer or all. A region is then relative to that monitor."},
         {"name": "quality", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 100}},
     ]);
     add(&mut paths, "/v1/screen", "get", screen, false);
@@ -128,6 +130,17 @@ pub fn spec() -> Value {
         "/v1/screen/info",
         "get",
         op("Screen size", None, json_ok("ScreenInfo")),
+        false,
+    );
+    add(
+        &mut paths,
+        "/v1/monitors",
+        "get",
+        op(
+            "Connected monitors (1-based numbers elsewhere in the API)",
+            None,
+            plain_ok(),
+        ),
         false,
     );
     add(

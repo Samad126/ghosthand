@@ -27,6 +27,7 @@ struct State {
     cursor: Point,
     calls: Vec<Call>,
     windows: Vec<WindowInfo>,
+    monitors: Option<Vec<crate::monitors::MonitorInfo>>,
     clipboard: String,
     frame: Frame,
 }
@@ -39,10 +40,26 @@ impl MockPlatform {
                 cursor: Point::new(0, 0),
                 calls: vec![],
                 windows: vec![],
+                monitors: None,
                 clipboard: String::new(),
                 frame: Frame::solid(width, height, [255, 255, 255, 255]),
             }),
         }
+    }
+
+    /// Simulate several monitors (rectangles on the combined desktop; the first is primary).
+    pub fn set_monitors(&self, rects: Vec<Rect>) {
+        let list = rects
+            .into_iter()
+            .enumerate()
+            .map(|(i, rect)| crate::monitors::MonitorInfo {
+                index: i,
+                name: format!("MOCK-{}", i + 1),
+                rect,
+                primary: i == 0,
+            })
+            .collect();
+        self.state.lock().unwrap().monitors = Some(crate::monitors::normalize(list));
     }
 
     pub fn set_windows(&self, w: Vec<WindowInfo>) {
@@ -71,6 +88,17 @@ impl Platform for MockPlatform {
             width: self.size.0,
             height: self.size.1,
         })
+    }
+    fn monitors(&self) -> Result<Vec<crate::monitors::MonitorInfo>> {
+        if let Some(m) = self.state.lock().unwrap().monitors.clone() {
+            return Ok(m);
+        }
+        Ok(vec![crate::monitors::MonitorInfo {
+            index: 0,
+            name: "MOCK-1".into(),
+            rect: Rect::new(0, 0, self.size.0, self.size.1),
+            primary: true,
+        }])
     }
     fn capture(&self, region: Option<Rect>) -> Result<Frame> {
         let f = self.state.lock().unwrap().frame.clone();

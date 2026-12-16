@@ -4,6 +4,7 @@ use crate::action::MouseButton;
 use crate::error::Result;
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect, ScreenInfo};
+use crate::monitors::MonitorInfo;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,17 @@ pub struct WindowInfo {
 pub trait Platform: Send + Sync {
     fn name(&self) -> &str;
     fn screen_info(&self) -> Result<ScreenInfo>;
+    /// The connected monitors, left to right. Backends without monitor knowledge report
+    /// the whole screen as one monitor.
+    fn monitors(&self) -> Result<Vec<MonitorInfo>> {
+        let s = self.screen_info()?;
+        Ok(vec![MonitorInfo {
+            index: 0,
+            name: "screen".into(),
+            rect: Rect::new(0, 0, s.width, s.height),
+            primary: true,
+        }])
+    }
     /// Capture the screen, or a region of it, in physical pixels.
     fn capture(&self, region: Option<Rect>) -> Result<Frame>;
 

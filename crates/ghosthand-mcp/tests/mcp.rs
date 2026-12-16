@@ -268,3 +268,57 @@ async fn http_transport_requires_token() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::ACCEPTED);
 }
+
+#[tokio::test]
+async fn multi_monitor_screenshots_clicks_and_focus() {
+    use ghosthand_core::geometry::Rect;
+    let mock = Arc::new(MockPlatform::new(2000, 600));
+    mock.set_monitors(vec![
+        Rect::new(0, 0, 1000, 600),
+        Rect::new(1000, 0, 1000, 600),
+    ]);
+    let mut cfg = Config::default();
+    cfg.agent.speed = SpeedProfile::Fastest;
+    cfg.agent.mouse_speed = 0.0;
+    cfg.agent.monitor = "2".into();
+    let agent = Agent::new(mock.clone(), Arc::new(MockProvider::new(vec![])), cfg);
+    let s = McpServer::new(agent, Arc::new(NullOverlay));
+
+    let list = tool(&s, "list_monitors", json!({})).await;
+    let t = list["content"][0]["text"].as_str().unwrap();
+    assert!(
+        t.contains("1: MOCK-1") && t.contains("2: MOCK-2") && t.contains("Currently viewing: 2"),
+        "{t}"
+    );
+
+    let shot = tool(&s, "screenshot", json!({})).await;
+    assert!(
+        shot["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("1000x600 screenshot"),
+        "{shot}"
+    );
+    // (10,20) on monitor 2 is the desktop point (1010,20)
+    tool(&s, "click", json!({"x": 10, "y": 20})).await;
+    assert!(mock
+        .calls()
+        .contains(&Call::Move(ghosthand_core::Point::new(1010, 20))));
+
+    // switch to monitor 1: fresh screenshot, and clicks follow
+    let f = tool(&s, "focus_monitor", json!({"index": 1})).await;
+    assert_eq!(f["isError"], false);
+    assert_eq!(f["content"][1]["type"], "image");
+    assert!(f["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("now viewing monitor 1"));
+    tool(&s, "click", json!({"x": 30, "y": 40})).await;
+    assert!(mock
+        .calls()
+        .contains(&Call::Move(ghosthand_core::Point::new(30, 40))));
+    assert_eq!(
+        tool(&s, "focus_monitor", json!({"index": 5})).await["isError"],
+        true
+    );
+}

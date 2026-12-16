@@ -9,7 +9,7 @@ use ghosthand_core::config::{Config, ProviderKind, SpeedProfile};
 use ghosthand_core::event::SessionState;
 use ghosthand_core::executor::AutoConfirm;
 use ghosthand_core::frame::EncodedImage;
-use ghosthand_core::overlay::{Color, NullOverlay, Overlay};
+use ghosthand_core::overlay::{NullOverlay, Overlay};
 use ghosthand_core::platform::Platform;
 use ghosthand_models::MockProvider;
 use ghosthand_overlay::X11Overlay;
@@ -31,6 +31,8 @@ pub struct Shared {
     /// Newest frame the agent looked at; the UI takes it when it builds a texture.
     pub new_frame: Option<EncodedImage>,
     pub real_screen: Option<(u32, u32)>,
+    /// The desktop area the newest preview frame shows (one monitor, or all).
+    pub frame_view: Option<ghosthand_core::geometry::Rect>,
     /// A problem starting a run (missing key, no display…), shown as a banner.
     pub problem: Option<String>,
     pub listening: bool,
@@ -132,7 +134,6 @@ impl Engine {
     fn set_overlay_active(&self, active: bool) {
         if let Some(o) = self.overlay.lock().unwrap().as_ref() {
             let _ = o.set_stop_button(active);
-            let _ = o.set_active_frame(active.then_some(Color::ACCENT));
         }
     }
 
@@ -221,8 +222,11 @@ impl Engine {
                 let at = started.elapsed().as_millis() as u64;
                 let mut terminal = false;
                 match &ev {
-                    ghosthand_core::event::Event::Frame { image } => {
-                        sh.new_frame = Some(image.clone())
+                    ghosthand_core::event::Event::Frame { image, view } => {
+                        sh.new_frame = Some(image.clone());
+                        if view.is_some() {
+                            sh.frame_view = *view;
+                        }
                     }
                     ghosthand_core::event::Event::State { state } => {
                         sh.state = Some(*state);
@@ -255,7 +259,6 @@ impl Engine {
                 *cur = None;
                 if let Some(o) = overlay_handle {
                     let _ = o.set_stop_button(false);
-                    let _ = o.set_active_frame(None);
                 }
             }
             ctx.request_repaint();

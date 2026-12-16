@@ -98,6 +98,18 @@ pub fn action_tools() -> Vec<ToolSpec> {
             &[],
         ),
         spec(
+            "list_monitors",
+            "List the connected monitors (1-based numbers, size, position, which is primary).",
+            json!({}),
+            &[],
+        ),
+        spec(
+            "focus_monitor",
+            "Switch which monitor you are looking at and clicking on (1-based). You get a fresh screenshot of it. Coordinates always refer to the monitor you are currently viewing.",
+            json!({"index": {"type": "integer", "minimum": 1}}),
+            &["index"],
+        ),
+        spec(
             "list_windows",
             "List open windows with ids, titles and geometry.",
             json!({}),
@@ -155,7 +167,7 @@ pub fn parse_tool_call(name: &str, input: &Value) -> Result<Action> {
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are Ghosthand, an agent that operates the user's computer by looking at screenshots \
 and calling tools. Work fast: prefer keyboard shortcuts and chain several tool calls per turn when the \
 outcome is predictable. After actions that change the screen you will receive a fresh screenshot. \
-Coordinates are pixels in the screenshot you were shown. Never enter passwords or secrets you were not \
+Coordinates are pixels in the screenshot you were shown. If there are several monitors, you see one at a time: use list_monitors / focus_monitor to look at another. Never enter passwords or secrets you were not \
 given. If the user interrupts or redirects you, follow the newest instruction. Call `done` with a short \
 summary when finished or if the task cannot be completed.";
 
@@ -175,6 +187,10 @@ mod tests {
             ("wait", json!({"ms":10})),
             ("screenshot", json!({})),
             ("cursor_position", json!({})),
+            ("list_monitors", json!({})),
+            ("focus_monitor", json!({"index":2})),
+            ("list_monitors", json!({})),
+            ("focus_monitor", json!({"index": 2})),
             ("list_windows", json!({})),
             ("focus_window", json!({"id":5})),
             ("clipboard_get", json!({})),
@@ -188,7 +204,7 @@ mod tests {
             let a = parse_tool_call(n, &args).unwrap_or_else(|e| panic!("{n}: {e}"));
             assert_eq!(a.name(), n);
         }
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 17);
     }
 
     #[test]

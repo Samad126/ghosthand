@@ -47,6 +47,10 @@ pub enum Event {
     /// A frame the agent looked at (only if the session asked for frames).
     Frame {
         image: EncodedImage,
+        /// The part of the desktop this image shows (a monitor, or everything); lets a viewer
+        /// map click positions onto the picture. `None` for crops.
+        #[serde(default)]
+        view: Option<crate::geometry::Rect>,
     },
     Finished {
         summary: String,

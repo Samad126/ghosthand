@@ -53,6 +53,8 @@ pub enum OverlayItem {
     Cursor { at: Point },
     /// A click ripple at `at` (the AI cursor jumps there first if it is elsewhere).
     Click { at: Point },
+    /// The display area (a monitor) the agent is working on; the top bar moves there.
+    Focus { rect: Rect },
     /// Text for the floating top bar: the current action, thought or live transcript.
     Bar { text: String },
 }

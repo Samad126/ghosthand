@@ -576,3 +576,67 @@ async fn voice_audio_endpoint() {
     }
     panic!("voice stop did not stop the session");
 }
+
+#[tokio::test]
+async fn monitors_endpoint_and_per_monitor_screenshots() {
+    use ghosthand_core::geometry::Rect;
+    let f = fixture(vec![], None);
+    f.mock
+        .set_monitors(vec![Rect::new(0, 0, 120, 100), Rect::new(120, 0, 80, 100)]); // 200x100 desktop
+    let app = router(f.state.clone());
+    let (s, b, _) = call(&app, "GET", "/v1/monitors", None, true).await;
+    assert_eq!(s, StatusCode::OK);
+    let m = json_of(&b);
+    assert_eq!(m.as_array().unwrap().len(), 2);
+    assert_eq!(
+        (
+            m[1]["name"].as_str(),
+            m[1]["rect"]["x"].as_i64(),
+            m[0]["primary"].as_bool()
+        ),
+        (Some("MOCK-2"), Some(120), Some(true))
+    );
+
+    let (_, _, h) = call(&app, "GET", "/v1/screen?monitor=2", None, true).await;
+    assert_eq!(
+        (
+            h["x-image-width"].to_str().unwrap(),
+            h["x-image-origin"].to_str().unwrap()
+        ),
+        ("80", "120,0")
+    );
+    let (_, _, h) = call(&app, "GET", "/v1/screen?monitor=1", None, true).await;
+    assert_eq!(h["x-image-width"], "120");
+    let (_, _, h) = call(&app, "GET", "/v1/screen?monitor=all", None, true).await;
+    assert_eq!(h["x-image-width"], "200");
+    let (_, _, h) = call(&app, "GET", "/v1/screen?monitor=primary", None, true).await;
+    assert_eq!(h["x-image-width"], "120");
+    // a region is relative to the chosen monitor
+    let (_, _, h) = call(
+        &app,
+        "GET",
+        "/v1/screen?monitor=2&region=10,5,30,20",
+        None,
+        true,
+    )
+    .await;
+    assert_eq!(
+        (
+            h["x-image-width"].to_str().unwrap(),
+            h["x-image-origin"].to_str().unwrap()
+        ),
+        ("30", "130,5")
+    );
+    let (s, b, _) = call(&app, "GET", "/v1/screen?monitor=9", None, true).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(json_of(&b)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no monitor 9"));
+    assert_eq!(
+        call(&app, "GET", "/v1/screen?monitor=banana", None, true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+}

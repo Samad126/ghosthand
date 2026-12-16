@@ -83,6 +83,23 @@ pub fn checks(config_path: Option<&Path>) -> Vec<Check> {
                 ),
                 Err(e) => r.add(Level::Fail, "screen capture", e.to_string()),
             }
+            match p.monitors() {
+                Ok(m) if m.len() > 1 => r.add(
+                    Level::Ok,
+                    "monitors",
+                    format!(
+                        "{} monitors: {}",
+                        m.len(),
+                        ghosthand_core::monitors::describe(&m)
+                    ),
+                ),
+                Ok(m) => r.add(
+                    Level::Ok,
+                    "monitors",
+                    format!("1 monitor: {}", ghosthand_core::monitors::describe(&m)),
+                ),
+                Err(e) => r.add(Level::Warn, "monitors", e.to_string()),
+            }
             match p.list_windows() {
                 Ok(w) if !w.is_empty() => r.add(
                     Level::Ok,

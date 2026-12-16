@@ -201,28 +201,21 @@ fn draw_item(pm: &mut Pixmap, item: &OverlayItem, screen: (u32, u32)) {
             label(pm, x, 10, text, WHITE, DARK);
         }
         // These three live in their own small windows (see `cursor` and `bar`).
-        OverlayItem::Cursor { .. } | OverlayItem::Click { .. } | OverlayItem::Bar { .. } => {}
+        OverlayItem::Cursor { .. }
+        | OverlayItem::Click { .. }
+        | OverlayItem::Bar { .. }
+        | OverlayItem::Focus { .. } => {}
     }
 }
 
 pub struct Scene<'a> {
     pub items: &'a [OverlayItem],
     pub stop_button: bool,
-    /// Draw a coloured frame around the whole screen while the agent is working.
-    pub active_frame: Option<Color>,
 }
 
 /// Render a scene on a transparent pixmap. Alpha > 0 marks pixels that belong to the overlay.
 pub fn render(scene: &Scene, w: u32, h: u32) -> Option<Pixmap> {
     let mut pm = Pixmap::new(w, h)?;
-    if let Some(c) = scene.active_frame {
-        stroke_rect(
-            &mut pm,
-            Rect::new(2, 2, w.saturating_sub(4), h.saturating_sub(4)),
-            4.0,
-            c,
-        );
-    }
     for it in scene.items {
         draw_item(&mut pm, it, (w, h));
     }
@@ -329,7 +322,6 @@ mod tests {
             &Scene {
                 items: &items,
                 stop_button: false,
-                active_frame: None,
             },
             200,
             100,
@@ -347,7 +339,6 @@ mod tests {
             &Scene {
                 items: &[],
                 stop_button: false,
-                active_frame: None,
             },
             50,
             50,
@@ -365,7 +356,6 @@ mod tests {
             &Scene {
                 items: &items,
                 stop_button: true,
-                active_frame: None,
             },
             800,
             600,
@@ -390,7 +380,6 @@ mod tests {
             &Scene {
                 items: &items,
                 stop_button: false,
-                active_frame: None,
             },
             100,
             100,
@@ -412,7 +401,6 @@ mod tests {
             &Scene {
                 items: &items,
                 stop_button: false,
-                active_frame: None,
             },
             16,
             4,
@@ -437,7 +425,6 @@ mod tests {
             &Scene {
                 items: &items,
                 stop_button: false,
-                active_frame: None,
             },
             12,
             12,

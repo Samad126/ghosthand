@@ -1,7 +1,7 @@
 //! A native, click-through screen overlay for X11.
 //!
 //! The AI cursor ([`cursor`]) and the top bar ([`bar`]) are separate small windows so they can
-//! animate cheaply; this window carries boxes, arrows, captions and the "agent active" frame.
+//! animate cheaply; this window carries boxes, arrows, captions.
 //!
 //! One override-redirect window covers the screen. Its **bounding shape** is cut to exactly the
 //! pixels we draw (so it works without a compositing manager and never hides your desktop),
@@ -14,7 +14,7 @@ pub mod render;
 pub mod surface;
 
 use ghosthand_core::geometry::Rect;
-use ghosthand_core::overlay::{Color, Overlay, OverlayId, OverlayItem};
+use ghosthand_core::overlay::{Overlay, OverlayId, OverlayItem};
 use ghosthand_core::{Error, Result};
 use render::{pack_mask, render as render_scene, stop_button_rect, to_zpixmap, Scene};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,7 +37,6 @@ enum Cmd {
     Remove(OverlayId),
     Clear,
     Stop,
-    SetActive(Option<Color>),
 }
 
 type StopCallback = Box<dyn Fn() + Send + Sync>;
@@ -107,11 +106,6 @@ impl X11Overlay {
         self.bar.set_listening(on);
     }
 
-    /// Frame the whole screen in `color` while the agent is working; `None` removes it.
-    pub fn set_active_frame(&self, color: Option<Color>) -> Result<()> {
-        self.send(Cmd::SetActive(color))
-    }
-
     /// Stop the overlay thread and remove the window.
     pub fn shutdown(&self) {
         let _ = self.send(Cmd::Stop);
@@ -133,6 +127,7 @@ impl Overlay for X11Overlay {
         match item {
             OverlayItem::Cursor { at } => self.cursor.move_to(at),
             OverlayItem::Click { at } => self.cursor.click(at),
+            OverlayItem::Focus { rect } => self.bar.place_on(Some(rect)),
             OverlayItem::Bar { text } | OverlayItem::Status { text } => self.bar.set_text(text),
             other => self.send(Cmd::Draw(id, other))?,
         }
@@ -236,7 +231,6 @@ fn run(
 
     let mut items: Vec<Live> = vec![];
     let stop_button = false; // the Stop button lives in the top bar now
-    let mut frame: Option<Color> = None;
     let mut dirty = true;
     let mut mapped = false;
     let mut last_image: Option<Vec<u8>> = None;
@@ -295,7 +289,6 @@ fn run(
                         }
                         Cmd::Remove(id) => items.retain(|l| l.id != id),
                         Cmd::Clear => items.clear(),
-                        Cmd::SetActive(c) => frame = c,
                         Cmd::Stop => {
                             let _ = conn.destroy_window(win);
                             let _ = conn.flush();
@@ -322,7 +315,6 @@ fn run(
             let scene = Scene {
                 items: &visible,
                 stop_button,
-                active_frame: frame,
             };
             let pm =
                 render_scene(&scene, w, h).ok_or_else(|| xe("cannot allocate overlay buffer"))?;

@@ -85,7 +85,7 @@ The full machine-readable description is served at `/openapi.json`.
 |---|---|
 | Sessions | `POST/GET /v1/sessions`, `GET/DELETE /v1/sessions/{id}`, `POST …/messages`, `…/stop`, `…/pause`, `…/resume`, `POST …/audio` (one spoken utterance, WAV or raw PCM) |
 | Live events | `GET /v1/sessions/{id}/events` (SSE, backlog then live) and `GET /v1/sessions/{id}/ws` (WebSocket; send `{"type":"message","text":…}`, `pause`, `resume`, `stop`) |
-| Direct control | `GET /v1/screen` (png/jpeg, region, downscale), `GET /v1/screen/info`, `POST /v1/actions`, `POST /v1/actions/batch`, `GET /v1/windows`, `GET/PUT /v1/clipboard` |
+| Direct control | `GET /v1/screen` (png/jpeg, region, monitor, downscale), `GET /v1/screen/info`, `GET /v1/monitors`, `POST /v1/actions`, `POST /v1/actions/batch`, `GET /v1/windows`, `GET/PUT /v1/clipboard` |
 | Overlay | `POST /v1/overlay`, `DELETE /v1/overlay`, `DELETE /v1/overlay/{id}` |
 | Info | `GET /v1/models`, `GET /v1/config` (secrets removed), `GET /healthz` |
 | MCP | `POST /mcp` (Streamable-HTTP style), same token |
@@ -111,6 +111,24 @@ Tools: `screenshot`, `click`, `mouse_move`, `drag`, `scroll`, `type`, `key`, `wa
 `clipboard_get/set`, `open_url`, `annotate`, `clear_overlay`, plus `run_task`, `session_status`, `session_message`, `session_stop`
 to delegate whole tasks to Ghosthand's own agent. The direct tools work without any model configured.
 
+## Multiple monitors
+
+Ghosthand reads your monitor layout from the display server (RandR, the same source as `xrandr`) and works on **one monitor at a time**, so the model sees a sharp, full-resolution picture instead of two screens squashed together.
+
+```bash
+ghosthand monitors                      # list them, and which one the pointer is on
+ghosthand run "…"                       # default: the monitor your mouse is on when the task starts
+ghosthand run --monitor 2 "…"           # a specific one (numbers start at 1); also: primary, pointer, all
+ghosthand screenshot --monitor 2 -o second.png
+```
+
+* Coordinates the model uses always refer to the screenshot of the monitor it is viewing; Ghosthand adds that monitor's offset before clicking, so clicks land on the right screen.
+* The model can switch monitors itself with the `focus_monitor` tool (and `list_monitors`); window lists and pointer positions are reported in the viewed monitor's coordinates, with the monitor number of each window.
+* `--monitor all` shows the whole desktop as one wide image (lower resolution per monitor).
+* The top bar appears on the monitor being worked on (or on the pointer's monitor in voice mode); the AI cursor and click ripples appear wherever the agent clicks.
+* The layout is re-read every turn, so docking/undocking mid-task is handled; if the chosen monitor disappears, it falls back to the primary one.
+* API: `GET /v1/monitors`, and `GET /v1/screen?monitor=2` (a `region` is then relative to that monitor). Direct `POST /v1/actions` coordinates are always whole-desktop coordinates. Desktop app: **Settings → Monitor**.
+
 ## Safety model
 
 This software drives your real keyboard and mouse. The defaults are conservative:
@@ -134,6 +152,7 @@ kind = "anthropic"            # anthropic | openai | gemini | mock
 [agent]
 speed = "default"             # careful | default | fastest
 mouse_speed = 1.0
+monitor = "pointer"           # pointer | primary | all | 1, 2, …
 max_steps = 60
 max_image_side = 1280
 

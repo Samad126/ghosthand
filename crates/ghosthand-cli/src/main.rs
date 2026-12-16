@@ -72,10 +72,15 @@ enum Cmd {
         /// Output file (.png or .jpg)
         #[arg(short, long, default_value = "screenshot.png")]
         output: std::path::PathBuf,
-        /// x,y,width,height
+        /// x,y,width,height (relative to the monitor when --monitor is given)
         #[arg(long)]
         region: Option<String>,
+        /// Capture one monitor: a number from 1, primary, pointer or all (default: the whole desktop)
+        #[arg(long)]
+        monitor: Option<String>,
     },
+    /// List the connected monitors.
+    Monitors,
     /// Perform one action: `act click 100 200`, `act type hello`, `act key ctrl+c`, or a JSON action.
     Act {
         /// Approve risky actions
@@ -155,7 +160,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Cmd::Listen { model, early } => cmd_listen(&common, &model, early).await,
         Cmd::Serve { model, bind, token } => cmd_serve(&common, &model, bind, token).await,
         Cmd::Mcp { model } => cmd_mcp(&common, &model).await,
-        Cmd::Screenshot { output, region } => cmd_screenshot(&common, output, region),
+        Cmd::Screenshot {
+            output,
+            region,
+            monitor,
+        } => cmd_screenshot(&common, output, region, monitor),
+        Cmd::Monitors => cmd_monitors(&common),
         Cmd::Act { yes, action } => cmd_act(&common, yes, &action),
         Cmd::Windows => cmd_windows(&common),
         Cmd::Doctor => Ok(if doctor::run(common.config.as_deref()) {
@@ -467,10 +477,40 @@ fn direct_executor(common: &CommonOpts, yes: bool) -> Result<Executor> {
     .with_confirmer(confirmer(yes)))
 }
 
+fn cmd_monitors(common: &CommonOpts) -> Result<ExitCode> {
+    let platform = build_platform(common.platform)?;
+    let mons = platform.monitors().map_err(|e| anyhow!("{e}"))?;
+    let pointer = platform.cursor_position().ok();
+    let under_pointer = ghosthand_core::monitors::resolve(
+        ghosthand_core::monitors::MonitorChoice::Pointer,
+        &mons,
+        pointer,
+    );
+    for m in &mons {
+        println!(
+            "{}  {:<14} {:>5}x{:<5} at {},{}{}{}",
+            m.index + 1,
+            m.name,
+            m.rect.width,
+            m.rect.height,
+            m.rect.x,
+            m.rect.y,
+            if m.primary { "  primary" } else { "" },
+            if Some(m.index) == under_pointer {
+                "  (pointer is here)"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_screenshot(
     common: &CommonOpts,
     output: std::path::PathBuf,
     region: Option<String>,
+    monitor: Option<String>,
 ) -> Result<ExitCode> {
     let ex = direct_executor(common, false)?;
     let region = region
@@ -491,6 +531,37 @@ fn cmd_screenshot(
             ))
         })
         .transpose()?;
+    // --monitor: capture that monitor; a --region is then relative to it.
+    let region = match monitor {
+        None => region,
+        Some(m) => {
+            use ghosthand_core::monitors as mon;
+            let choice: mon::MonitorChoice = m.parse().map_err(|e: String| anyhow!(e))?;
+            let mons = ex.platform().monitors().map_err(|e| anyhow!("{e}"))?;
+            if let mon::MonitorChoice::Index(i) = choice {
+                if !mons.iter().any(|x| x.index == i) {
+                    bail!(
+                        "there is no monitor {}; monitors: {}",
+                        i + 1,
+                        mon::describe(&mons)
+                    );
+                }
+            }
+            let pointer = ex.platform().cursor_position().ok();
+            let rect = match mon::resolve(choice, &mons, pointer) {
+                Some(i) => mons
+                    .iter()
+                    .find(|x| x.index == i)
+                    .map(|x| x.rect)
+                    .unwrap_or_default(),
+                None => mon::bounding(&mons),
+            };
+            Some(match region {
+                Some(r) => Rect::new(rect.x + r.x, rect.y + r.y, r.width, r.height),
+                None => rect,
+            })
+        }
+    };
     let frame = ex.capture(region).map_err(|e| anyhow!("{e}"))?;
     let ext = output
         .extension()

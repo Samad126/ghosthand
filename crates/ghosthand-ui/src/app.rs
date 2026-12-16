@@ -48,6 +48,7 @@ pub struct App {
     notice: Option<(String, Instant)>,
     was_running: bool,
     we_minimized: bool,
+    monitors: Vec<ghosthand_core::monitors::MonitorInfo>,
 }
 
 impl App {
@@ -75,6 +76,7 @@ impl App {
             notice: None,
             was_running: false,
             we_minimized: false,
+            monitors: ghosthand_platform::x11::query_monitors(None).unwrap_or_default(),
         }
     }
 
@@ -188,6 +190,11 @@ impl App {
                     ui.allocate_ui(Vec2::new(ui.available_width() - inset, 32.0), |ui| {
                         if nav_item(ui, name, self.page == page).clicked() {
                             self.page = page;
+                            if page == Page::Settings {
+                                // Docking/undocking changes the list; re-read it each visit.
+                                self.monitors = ghosthand_platform::x11::query_monitors(None)
+                                    .unwrap_or_default();
+                            }
                             if page == Page::Check
                                 && !self.checking
                                 && self.checks.lock().unwrap().is_none()
@@ -490,11 +497,12 @@ impl App {
     fn preview_panel(&mut self, ui: &mut Ui) {
         let (point, real, steps) = {
             let sh = self.engine.shared.lock().unwrap();
-            (
-                sh.timeline.last_point,
-                sh.real_screen,
-                sh.timeline.action_count,
-            )
+            // What the preview shows: one monitor's rectangle on the desktop, or the whole screen.
+            let view = sh
+                .frame_view
+                .map(|v| (v.x, v.y, v.width, v.height))
+                .or(sh.real_screen.map(|(w, h)| (0, 0, w, h)));
+            (sh.timeline.last_point, view, sh.timeline.action_count)
         };
         label_caps(ui, "What it sees");
         ui.add_space(6.0);
@@ -516,11 +524,11 @@ impl App {
                     Stroke::new(1.0, LINE),
                     StrokeKind::Outside,
                 );
-                if let (Some(p), Some((rw, rh))) = (point, real) {
+                if let (Some(p), Some((vx, vy, rw, rh))) = (point, real) {
                     let c = rect.min
                         + Vec2::new(
-                            p.x as f32 / rw as f32 * rect.width(),
-                            p.y as f32 / rh as f32 * rect.height(),
+                            (p.x - vx) as f32 / rw as f32 * rect.width(),
+                            (p.y - vy) as f32 / rh as f32 * rect.height(),
                         );
                     if rect.contains(c) {
                         ui.painter().circle_stroke(c, 11.0, Stroke::new(2.0, BONE));
@@ -565,8 +573,8 @@ impl App {
             ),
         );
         kv(ui, "Speed", SPEEDS[self.speed_idx].0);
-        if let Some((w, h)) = real {
-            kv(ui, "Screen", &format!("{w} × {h}"));
+        if let Some((_, _, w, h)) = real {
+            kv(ui, "Viewing", &format!("{w} × {h}"));
         }
     }
 
@@ -629,6 +637,31 @@ impl App {
             label_caps(ui, "Behaviour");
             ui.add_space(6.0);
             form(ui, "form-behaviour", |ui| {
+                field(ui, "Monitor", Some("Which screen it works on"), |ui| {
+                    let mut options: Vec<(String, String)> = vec![
+                        ("pointer".into(), "Follow the mouse".into()),
+                        ("primary".into(), "Primary monitor".into()),
+                    ];
+                    if self.monitors.len() > 1 {
+                        for m in &self.monitors {
+                            options.push((
+                                (m.index + 1).to_string(),
+                                format!("{} · {} {}×{}", m.index + 1, m.name, m.rect.width, m.rect.height),
+                            ));
+                        }
+                        options.push(("all".into(), "All monitors together".into()));
+                    }
+                    let current = options
+                        .iter()
+                        .find(|(v, _)| *v == self.cfg.agent.monitor)
+                        .map(|(_, l)| l.clone())
+                        .unwrap_or_else(|| self.cfg.agent.monitor.clone());
+                    egui::ComboBox::from_id_salt("monitor").selected_text(current).width(260.0).show_ui(ui, |ui| {
+                        for (value, label) in &options {
+                            ui.selectable_value(&mut self.cfg.agent.monitor, value.clone(), label);
+                        }
+                    });
+                });
                 field(ui, "Mouse speed", Some("0 jumps instantly"), |ui| {
                     ui.add(egui::Slider::new(&mut self.cfg.agent.mouse_speed, 0.0..=4.0).step_by(0.25));
                 });

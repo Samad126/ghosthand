@@ -159,6 +159,8 @@ pub struct AgentConfig {
     pub max_image_side: u32,
     pub jpeg_quality: u8,
     pub show_overlay: bool,
+    /// Which monitor to work on: pointer (default), primary, all, or a number from 1.
+    pub monitor: String,
     /// Begin acting on partial transcripts while the user is still talking.
     pub start_while_speaking: bool,
     pub system_prompt: Option<String>,
@@ -174,6 +176,7 @@ impl Default for AgentConfig {
             max_image_side: 1280,
             jpeg_quality: 70,
             show_overlay: true,
+            monitor: "pointer".into(),
             start_while_speaking: false,
             system_prompt: None,
         }
