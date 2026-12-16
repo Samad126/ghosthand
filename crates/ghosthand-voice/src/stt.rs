@@ -66,8 +66,74 @@ async fn read(resp: reqwest::Response, who: &str) -> Result<Value> {
     serde_json::from_str(&text).map_err(|e| Error::model(format!("{who}: bad response: {e}")))
 }
 
+/// Ports where a local Whisper-compatible server is commonly found: whisper.cpp's `whisper-server`
+/// (8178 in its examples, 8080 by default), and faster-whisper / Speaches style servers (8000).
+pub const LOCAL_STT_PORTS: [u16; 4] = [8178, 8080, 8000, 9000];
+
+/// Ask one loopback port whether it answers the OpenAI transcription API: send 0.1 s of silence
+/// and expect `200` with a JSON body that has a `text` field. (A bare TCP connect would also
+/// match any web server that happens to use the port.) Blocking, with short timeouts.
+fn probe_local(port: u16) -> bool {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    let wav = Pcm::new(16_000, vec![0; 1600]).to_wav();
+    let boundary = "ghosthandprobe7f3a";
+    let mut body: Vec<u8> = vec![];
+    let field = |name: &str, value: &str| {
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+    };
+    body.extend(field("model", "whisper-1").into_bytes());
+    body.extend(field("response_format", "json").into_bytes());
+    body.extend(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+            .into_bytes(),
+    );
+    body.extend(&wav);
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    let head = format!(
+        "POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if s.write_all(head.as_bytes()).is_err() || s.write_all(&body).is_err() {
+        return false;
+    }
+    let mut reply = vec![];
+    let _ = s.take(64 * 1024).read_to_end(&mut reply);
+    let text = String::from_utf8_lossy(&reply);
+    let ok_status = text.lines().next().is_some_and(|l| l.contains(" 200"));
+    ok_status && text.contains("\"text\"")
+}
+
+/// The base URL (`http://127.0.0.1:PORT/v1`) of the first of `ports` that answers like a
+/// Whisper-compatible server, if any. The ports are probed in parallel.
+pub fn detect_local_stt(ports: &[u16]) -> Option<String> {
+    let found: Vec<bool> = std::thread::scope(|sc| {
+        let handles: Vec<_> = ports
+            .iter()
+            .map(|p| sc.spawn(move || probe_local(*p)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or(false))
+            .collect()
+    });
+    ports
+        .iter()
+        .zip(found)
+        .find_map(|(p, ok)| ok.then(|| format!("http://127.0.0.1:{p}/v1")))
+}
+
 /// OpenAI-compatible `POST {base}/audio/transcriptions`.
 pub struct OpenAiStt {
+    local: bool,
     client: reqwest::Client,
     base_url: String,
     api_key: Option<String>,
@@ -83,6 +149,7 @@ impl OpenAiStt {
         language: Option<String>,
     ) -> Self {
         Self {
+            local: false,
             client: client(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key,
@@ -103,6 +170,7 @@ impl OpenAiStt {
         let base_url = base_url.into();
         require_loopback(&base_url, "the speech-to-text server (voice.base_url)")?;
         Ok(Self {
+            local: true,
             client: local_client(),
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: None,
@@ -115,7 +183,11 @@ impl OpenAiStt {
 #[async_trait]
 impl Stt for OpenAiStt {
     fn name(&self) -> &str {
-        "openai-stt"
+        if self.local {
+            "local-stt"
+        } else {
+            "openai-stt"
+        }
     }
     async fn transcribe(&self, pcm: &Pcm) -> Result<String> {
         let file = reqwest::multipart::Part::bytes(pcm.to_wav())
@@ -250,6 +322,12 @@ impl Stt for MockStt {
 }
 
 pub fn build_stt(cfg: &VoiceConfig) -> Result<Arc<dyn Stt>> {
+    build_stt_with(cfg, &LOCAL_STT_PORTS)
+}
+
+/// [`build_stt`] with the ports to search for a local server (so tests do not depend on what is
+/// running on the machine).
+pub fn build_stt_with(cfg: &VoiceConfig, local_ports: &[u16]) -> Result<Arc<dyn Stt>> {
     if cfg.local_only {
         return match cfg.stt {
             SttKind::Openai => {
@@ -268,7 +346,19 @@ pub fn build_stt(cfg: &VoiceConfig) -> Result<Arc<dyn Stt>> {
     match cfg.stt {
         SttKind::Openai => {
             if key.is_none() && cfg.base_url.is_none() {
-                return Err(Error::Config("no API key for speech-to-text: set $OPENAI_API_KEY or voice.api_key (or point voice.base_url at a local server)".into()));
+                // Nothing configured for the cloud: use a Whisper server on this machine if one
+                // is running. Audio then stays here.
+                if cfg.local_fallback {
+                    if let Some(url) = detect_local_stt(local_ports) {
+                        tracing::info!("no speech-to-text key: using the local server at {url}");
+                        return Ok(Arc::new(OpenAiStt::local(
+                            url,
+                            cfg.model(),
+                            cfg.language.clone(),
+                        )?));
+                    }
+                }
+                return Err(Error::Config("no speech-to-text available. Type your task instead, or: set $OPENAI_API_KEY (or voice.api_key), set voice.stt = \"gemini\" with $GEMINI_API_KEY, or start a local Whisper server (for example whisper.cpp's whisper-server on 127.0.0.1:8178), which is then found automatically. Note this is separate from your model's key: Anthropic has no speech-to-text.".into()));
             }
             Ok(Arc::new(OpenAiStt::new(
                 cfg.base_url(),

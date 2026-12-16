@@ -472,6 +472,9 @@ async fn cmd_listen(common: &CommonOpts, m: &ModelOpts, flags: ListenFlags) -> R
     let platform = build_platform(common.platform)?;
     let provider = build_model(&cfg, m)?;
     let stt = ghosthand_voice::build_stt(&cfg.voice).map_err(|e| anyhow!("{e}"))?;
+    if stt.name() == "local-stt" {
+        println!("speech-to-text: using a Whisper server on this machine (audio stays here)");
+    }
     let screen = build_overlay(&cfg, common.platform);
     let current: Arc<Mutex<Option<Session>>> = Arc::new(Mutex::new(None));
     let guards = Arc::new({
