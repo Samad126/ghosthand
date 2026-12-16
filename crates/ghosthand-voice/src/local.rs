@@ -83,7 +83,8 @@ impl LocalStt {
     /// Load the model now (for `doctor` and benchmarks) and report how long it took.
     pub fn warm(&self) -> Result<std::time::Duration> {
         let t = std::time::Instant::now();
-        self.run(&Pcm::new(16_000, vec![0; 1600]), true)?;
+        // One second of silence: shorter clips make some engines warn about their length limits.
+        self.run(&Pcm::new(16_000, vec![0; 16_000]), true)?;
         Ok(t.elapsed())
     }
 

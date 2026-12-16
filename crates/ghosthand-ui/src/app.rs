@@ -56,6 +56,8 @@ pub struct App {
     hotkey_text: String,
     /// Why the hotkey could not be set up, shown under the field.
     hotkey_problem: Option<String>,
+    /// Settings > Voice hotkey > Record is waiting for the next key combination.
+    recording_hotkey: bool,
 }
 
 impl App {
@@ -88,10 +90,57 @@ impl App {
             focus_input: false,
             hotkey_text: String::new(),
             hotkey_problem: None,
+            recording_hotkey: false,
         };
         app.hotkey_text = app.cfg.voice.hotkey.clone().unwrap_or_default();
         app.apply_hotkey();
         app
+    }
+
+    /// While recording: turn the next key combination into a hotkey string like `ctrl+alt+v`.
+    fn capture_hotkey(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        let events = ctx.input(|i| i.events.clone());
+        for e in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+            else {
+                continue;
+            };
+            if key == egui::Key::Escape {
+                self.recording_hotkey = false;
+                return;
+            }
+            let Some(name) = hotkey_key_name(key) else {
+                continue; // a key a hotkey cannot use: keep waiting
+            };
+            let mut parts: Vec<&str> = vec![];
+            if modifiers.ctrl {
+                parts.push("ctrl");
+            }
+            if modifiers.alt {
+                parts.push("alt");
+            }
+            if modifiers.shift {
+                parts.push("shift");
+            }
+            parts.push(&name);
+            let text = parts.join("+");
+            // Only a usable combination ends the recording; a bad one says why and keeps waiting.
+            match ghosthand_platform::watch::Chord::parse(&text) {
+                Ok(_) => {
+                    self.hotkey_text = text;
+                    self.hotkey_problem = None;
+                    self.recording_hotkey = false;
+                }
+                Err(e) => self.hotkey_problem = Some(e),
+            }
+            return;
+        }
     }
 
     /// Tell the engine what to listen with and (re)start the voice hotkey from the settings.
@@ -786,11 +835,30 @@ impl App {
                 });
                 field(ui, "Voice hotkey", Some("Turns the microphone on or off"), |ui| {
                     ui.vertical(|ui| {
-                        ui.add(
-                            TextEdit::singleline(&mut self.hotkey_text)
-                                .hint_text(RichText::new("e.g. ctrl+alt+v  (blank = off)").color(FAINT))
-                                .desired_width(260.0),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut self.hotkey_text)
+                                    .hint_text(RichText::new("e.g. ctrl+alt+v  (blank = off)").color(FAINT))
+                                    .desired_width(190.0),
+                            );
+                            let label = if self.recording_hotkey { "Press the keys…" } else { "Record" };
+                            if secondary(ui, label, true).clicked() {
+                                self.recording_hotkey = !self.recording_hotkey;
+                            }
+                            if secondary(ui, "Clear", !self.hotkey_text.is_empty()).clicked() {
+                                self.hotkey_text.clear();
+                                self.recording_hotkey = false;
+                            }
+                        });
+                        if self.recording_hotkey {
+                            ui.label(
+                                RichText::new("Hold the modifiers (Ctrl, Alt, Shift) and press a key. Esc cancels.")
+                                    .size(11.5)
+                                    .color(WARN),
+                            );
+                        } else if !self.hotkey_text.trim().is_empty() && self.hotkey_text.trim() != self.cfg.voice.hotkey.clone().unwrap_or_default() {
+                            ui.label(RichText::new("Press Save to use it.").size(11.5).color(MUTED));
+                        }
                         if let Some(p) = &self.hotkey_problem {
                             ui.label(RichText::new(p).size(11.5).color(STOP));
                         } else if self.cfg.voice.hotkey.is_some() {
@@ -951,7 +1019,9 @@ impl CloneRows for Option<Vec<Check>> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump(ui.ctx());
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+        if self.recording_hotkey {
+            self.capture_hotkey(ui.ctx());
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
             self.new_task();
         }
         egui::Panel::left("rail")
@@ -1167,4 +1237,80 @@ fn end_card(ui: &mut Ui, accent: Color32, title: &str, body: &str) {
         accent,
     );
     ui.add_space(6.0);
+}
+
+/// The hotkey name for a key pressed while recording (`None` for keys a hotkey cannot use).
+fn hotkey_key_name(key: egui::Key) -> Option<String> {
+    use egui::Key::*;
+    let n = match key {
+        A => "a",
+        B => "b",
+        C => "c",
+        D => "d",
+        E => "e",
+        F => "f",
+        G => "g",
+        H => "h",
+        I => "i",
+        J => "j",
+        K => "k",
+        L => "l",
+        M => "m",
+        N => "n",
+        O => "o",
+        P => "p",
+        Q => "q",
+        R => "r",
+        S => "s",
+        T => "t",
+        U => "u",
+        V => "v",
+        W => "w",
+        X => "x",
+        Y => "y",
+        Z => "z",
+        Num0 => "0",
+        Num1 => "1",
+        Num2 => "2",
+        Num3 => "3",
+        Num4 => "4",
+        Num5 => "5",
+        Num6 => "6",
+        Num7 => "7",
+        Num8 => "8",
+        Num9 => "9",
+        F1 => "f1",
+        F2 => "f2",
+        F3 => "f3",
+        F4 => "f4",
+        F5 => "f5",
+        F6 => "f6",
+        F7 => "f7",
+        F8 => "f8",
+        F9 => "f9",
+        F10 => "f10",
+        F11 => "f11",
+        F12 => "f12",
+        Space => "space",
+        _ => return None,
+    };
+    Some(n.to_string())
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_key_names_are_ones_the_hotkey_parser_accepts() {
+        use egui::Key::*;
+        for k in [A, V, Z, Num0, Num9, F1, F9, F12, Space] {
+            let name = hotkey_key_name(k).unwrap();
+            assert!(
+                ghosthand_platform::watch::Chord::parse(&format!("alt+shift+{name}")).is_ok(),
+                "{name}"
+            );
+        }
+        assert!(hotkey_key_name(Escape).is_none() && hotkey_key_name(Enter).is_none());
+    }
 }
