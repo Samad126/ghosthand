@@ -204,6 +204,7 @@ fn draw_item(pm: &mut Pixmap, item: &OverlayItem, screen: (u32, u32)) {
         OverlayItem::Cursor { .. }
         | OverlayItem::Click { .. }
         | OverlayItem::Bar { .. }
+        | OverlayItem::Reply { .. }
         | OverlayItem::Focus { .. } => {}
     }
 }

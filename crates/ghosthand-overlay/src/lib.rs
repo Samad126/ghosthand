@@ -10,6 +10,7 @@
 pub mod bar;
 pub mod cursor;
 pub mod font;
+pub mod md;
 pub mod render;
 pub mod surface;
 
@@ -144,6 +145,7 @@ impl Overlay for X11Overlay {
             OverlayItem::Click { at } => self.cursor.click(at),
             OverlayItem::Focus { rect } => self.bar.place_on(Some(rect)),
             OverlayItem::Bar { text } | OverlayItem::Status { text } => self.bar.set_text(text),
+            OverlayItem::Reply { text } => self.bar.set_reply(Some(text)),
             other => self.send(Cmd::Draw(id, other))?,
         }
         Ok(id)
@@ -154,6 +156,7 @@ impl Overlay for X11Overlay {
     fn clear(&self) -> Result<()> {
         self.cursor.hide();
         self.bar.set_text("");
+        self.bar.set_reply(None);
         self.send(Cmd::Clear)
     }
 }

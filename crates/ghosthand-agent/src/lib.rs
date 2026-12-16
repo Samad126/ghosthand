@@ -305,6 +305,16 @@ impl Runner {
             }
         };
         let _ = self.executor.overlay().clear();
+        // The answer stays in the top bar for a few seconds, after the clear that removed the
+        // "working" status. Only a finished task has one (not a stop or an error).
+        if let (SessionState::Finished, Some(text)) = (state, &summary) {
+            if self.cfg.agent.show_overlay && !text.trim().is_empty() {
+                let _ = self
+                    .executor
+                    .overlay()
+                    .draw(OverlayItem::Reply { text: text.clone() });
+            }
+        }
         self.flush_rows(None, None);
         *self.shared.result.lock().unwrap() = Some(SessionResult {
             state,
