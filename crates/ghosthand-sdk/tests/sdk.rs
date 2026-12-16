@@ -185,3 +185,18 @@ async fn pause_resume_and_steering_over_http() {
         .unwrap();
     assert!(info.state.is_terminal());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_audio_via_sdk() {
+    let (c, _) = start(vec![turn("", vec![("wait", json!({"ms": 10000}))])]).await;
+    let s = c.create_session("long").await.unwrap();
+    let pcm = ghosthand_core::audio::Pcm::new(16_000, vec![50; 1600]);
+    // Server in this fixture has no STT configured: a typed error, not a crash.
+    match c.send_audio(s.id, &pcm).await {
+        Err(Error::Api {
+            status: 501, code, ..
+        }) => assert_eq!(code, "stt_not_configured"),
+        other => panic!("{other:?}"),
+    }
+    c.stop(s.id).await.unwrap();
+}

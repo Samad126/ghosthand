@@ -23,6 +23,7 @@ use futures::stream::{self, BoxStream, Stream, StreamExt};
 use ghosthand_agent::{Agent, Session, StartOptions};
 use ghosthand_core::action::Action;
 use ghosthand_core::api::*;
+use ghosthand_core::audio::{is_noise, parse_command, Pcm, Stt, VoiceCommand};
 use ghosthand_core::config::Config;
 use ghosthand_core::event::Event;
 use ghosthand_core::executor::{AutoConfirm, Executor};
@@ -54,6 +55,7 @@ pub struct AppState {
     /// Serialises direct input so concurrent API calls cannot interleave keystrokes.
     direct_lock: AsyncMutex<()>,
     sessions: Mutex<HashMap<Uuid, Session>>,
+    stt: std::sync::OnceLock<Arc<dyn Stt>>,
 }
 
 fn random_token() -> String {
@@ -99,8 +101,14 @@ impl AppState {
             allowed_hosts,
             direct_lock: AsyncMutex::new(()),
             sessions: Mutex::new(HashMap::new()),
+            stt: std::sync::OnceLock::new(),
             agent,
         })
+    }
+
+    /// Enable `POST /v1/sessions/{id}/audio` by providing a speech-to-text backend.
+    pub fn set_stt(&self, stt: Arc<dyn Stt>) {
+        let _ = self.stt.set(stt);
     }
 
     fn session(&self, id: Uuid) -> Result<Session, ApiError> {
@@ -245,6 +253,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sessions/{id}/stop", post(stop_session))
         .route("/v1/sessions/{id}/pause", post(pause_session))
         .route("/v1/sessions/{id}/resume", post(resume_session))
+        .route("/v1/sessions/{id}/audio", post(session_audio))
         .route("/v1/sessions/{id}/events", get(session_events))
         .route("/v1/sessions/{id}/ws", get(session_ws))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
@@ -572,6 +581,73 @@ async fn resume_session(
 ) -> ApiResult<StatusCode> {
     st.session(id)?.resume();
     Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+struct AudioQuery {
+    /// Sample rate for raw s16le bodies (default 16000).
+    rate: Option<u32>,
+}
+
+/// One spoken utterance (WAV, or raw little-endian 16-bit mono PCM) for a running session:
+/// it is transcribed, then applied as a steering message or a voice command ("stop", "pause", "resume").
+async fn session_audio(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<AudioQuery>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<AudioResponse>> {
+    let session = st.session(id)?;
+    let stt = st.stt.get().cloned().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "stt_not_configured",
+            "no speech-to-text backend is configured",
+        )
+    })?;
+    if session.state().is_terminal() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "session_ended",
+            "session has already ended",
+        ));
+    }
+    let is_wav = body.starts_with(b"RIFF")
+        || headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| c.contains("wav"));
+    let pcm = if is_wav {
+        Pcm::from_wav(&body)?
+    } else {
+        Pcm::from_s16le(q.rate.unwrap_or(16_000), &body)
+    };
+    if pcm.samples.is_empty() {
+        return Err(Error::InvalidAction("empty audio".into()).into());
+    }
+    let text = stt.transcribe(&pcm).await?;
+    let action = if is_noise(&text) {
+        "ignored"
+    } else if let Some(cmd) = parse_command(&text) {
+        match cmd {
+            VoiceCommand::Stop => session.stop("stopped by voice"),
+            VoiceCommand::Pause => session.pause(),
+            VoiceCommand::Resume => session.resume(),
+        }
+        match cmd {
+            VoiceCommand::Stop => "stop",
+            VoiceCommand::Pause => "pause",
+            VoiceCommand::Resume => "resume",
+        }
+    } else {
+        session.send_message(text.clone());
+        "message"
+    };
+    Ok(Json(AudioResponse {
+        text,
+        action: action.into(),
+    }))
 }
 
 fn is_terminal(ev: &Event) -> bool {

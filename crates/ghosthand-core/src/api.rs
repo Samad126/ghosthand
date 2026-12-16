@@ -113,6 +113,13 @@ pub struct ApiErrorDetail {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioResponse {
+    pub text: String,
+    /// What was done with the transcript: `message`, `stop`, `pause`, `resume` or `ignored`.
+    pub action: String,
+}
+
 /// Messages a WebSocket client can send to a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
