@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Ghosthand CLI for Windows: puts ghosthand.exe in "C:\Program Files\Ghosthand CLI" and adds that
+  folder to the system PATH, so `ghosthand` works in any new terminal.
+
+  Build (WiX 4+):
+    wix build -arch x64 -d Version=0.1.0 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\cli.wxs -o ghosthand.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Ghosthand CLI" Manufacturer="Ghosthand" Version="$(Version)"
+           UpgradeCode="446736B4-755A-44CA-919E-E961BD823EA4" Scope="perMachine" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Ghosthand CLI is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="$(IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Ghosthand CLI">
+        <Component Id="CliExe" Bitness="always64">
+          <File Id="GhosthandExe" Source="$(SourceDir)\ghosthand.exe" KeyPath="yes" />
+          <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]" Action="set"
+                       Part="last" System="yes" Permanent="no" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Ghosthand CLI" Level="1">
+      <ComponentRef Id="CliExe" />
+    </Feature>
+  </Package>
+</Wix>

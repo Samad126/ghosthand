@@ -1,0 +1,195 @@
+# Builds the installers for Windows, macOS and Linux and attaches them to a draft GitHub release.
+#
+#   git tag v0.1.0 && git push origin v0.1.0        # a release
+#   git tag v0.1.0-rc1 && git push origin v0.1.0-rc1  # a pre-release
+#
+# Run it by hand from the Actions tab to build everything without making a release.
+#
+# Two products per system:
+#   ghosthand          the command-line tool (run, up, serve, mcp, listen, ...)
+#   ghosthand-desktop  the desktop app (ghosthand-ui)
+#
+# Signing is optional. Without the secrets below the installers are unsigned: Windows shows
+# SmartScreen's "unknown publisher" warning and macOS needs a right-click > Open the first time.
+#   macOS:   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID,
+#            APPLE_APP_PASSWORD  (sign with Developer ID, notarize and staple)
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      msi: ${{ steps.v.outputs.msi }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.0-dev"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # An MSI version is numbers only: 1.2.3-rc1 becomes 1.2.3.
+          echo "msi=$(echo "$v" | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/')" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MSI_VERSION: ${{ needs.version.outputs.msi }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ghosthand-cli -p ghosthand-ui
+      - name: Install WiX
+        run: dotnet tool install --global wix
+      - name: Installers
+        shell: bash
+        run: |
+          mkdir dist
+          for pair in "cli:ghosthand" "desktop:ghosthand-desktop"; do
+            src="${pair%%:*}"; name="${pair##*:}"
+            wix build -arch x64 -d "Version=$MSI_VERSION" -d 'SourceDir=target\release' \
+              -d 'IconPath=packaging\icon.ico' "packaging/windows/$src.wxs" \
+              -o "dist/$name-$VERSION-windows-x64.msi"
+          done
+          # Plain archives, for people who do not want an installer.
+          (cd target/release && 7z a "../../dist/ghosthand-$VERSION-windows-x64.zip" ghosthand.exe)
+          (cd target/release && 7z a "../../dist/ghosthand-desktop-$VERSION-windows-x64.zip" ghosthand-ui.exe)
+      - name: Smoke test the installers
+        shell: pwsh
+        run: |
+          Start-Process msiexec -Wait -ArgumentList "/i","dist\ghosthand-$env:VERSION-windows-x64.msi","/qn"
+          & "C:\Program Files\Ghosthand CLI\ghosthand.exe" --help | Select-Object -First 3
+          if ($LASTEXITCODE -ne 0) { throw "ghosthand.exe --help failed" }
+          Start-Process msiexec -Wait -ArgumentList "/i","dist\ghosthand-desktop-$env:VERSION-windows-x64.msi","/qn"
+          if (-not (Test-Path "C:\Program Files\Ghosthand Desktop\ghosthand-ui.exe")) { throw "desktop app missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    needs: version
+    runs-on: macos-14
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$t" -p ghosthand-cli -p ghosthand-ui
+          done
+          mkdir -p universal
+          for b in ghosthand ghosthand-ui; do
+            lipo -create -output "universal/$b" \
+              "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
+          done
+          lipo -info universal/ghosthand universal/ghosthand-ui
+      - name: Set up signing (only when the certificate secret exists)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then echo "No signing certificate: building ad-hoc signed."; exit 0; fi
+          KEYCHAIN="$RUNNER_TEMP/build.keychain"
+          KC_PASS="$(uuidgen)"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain
+          app_id=$(security find-identity -v -p codesigning "$KEYCHAIN" | grep "Developer ID Application" | head -1 | sed -E 's/.*"(.*)"/\1/')
+          inst_id=$(security find-identity -v "$KEYCHAIN" | grep "Developer ID Installer" | head -1 | sed -E 's/.*"(.*)"/\1/' || true)
+          echo "SIGN_IDENTITY=$app_id" >> "$GITHUB_ENV"
+          echo "INSTALLER_IDENTITY=$inst_id" >> "$GITHUB_ENV"
+      - name: Bundles
+        run: |
+          mkdir dist
+          packaging/macos/build-app.sh "$VERSION" universal/ghosthand-ui dist
+          packaging/macos/build-pkg.sh "$VERSION" universal/ghosthand dist
+          rm -rf dist/Ghosthand.app
+      - name: Notarize (only when signed)
+        if: ${{ env.SIGN_IDENTITY != '' }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          for f in dist/*.dmg dist/*.pkg; do
+            xcrun notarytool submit "$f" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$f"
+          done
+      - name: Smoke test the CLI package
+        run: |
+          sudo installer -pkg "dist/ghosthand-$VERSION-macos-universal.pkg" -target /
+          /usr/local/bin/ghosthand --help | head -3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ghosthand-cli -p ghosthand-ui
+      - run: cargo install cargo-deb --locked
+      - name: Packages
+        run: |
+          mkdir dist
+          cargo deb --no-build -p ghosthand-cli -o "dist/ghosthand-$VERSION-linux-amd64.deb"
+          cargo deb --no-build -p ghosthand-ui -o "dist/ghosthand-desktop-$VERSION-linux-amd64.deb"
+          tar -C target/release -czf "dist/ghosthand-$VERSION-linux-x86_64.tar.gz" ghosthand
+          tar -C target/release -czf "dist/ghosthand-desktop-$VERSION-linux-x86_64.tar.gz" ghosthand-ui
+      - name: Smoke test
+        run: |
+          sudo dpkg -i "dist/ghosthand-$VERSION-linux-amd64.deb" || sudo apt-get install -f -y
+          ghosthand --help | head -3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease";; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --draft --generate-notes $flags --title "Ghosthand ${GITHUB_REF_NAME#v}"

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Builds Ghosthand.app and a .dmg around it.
+#
+#   build-app.sh <version> <path to the (universal) ghosthand-ui binary> <output dir>
+#
+# Signing: with SIGN_IDENTITY set (a "Developer ID Application: ..." identity already in the
+# keychain) the app is signed with the hardened runtime, ready for notarization. Without it the
+# app gets an ad-hoc signature, which is enough to run on Apple Silicon but means macOS asks for
+# the Screen Recording and Accessibility permissions again after every update.
+set -euo pipefail
+
+VERSION=${1:?version}
+BIN=${2:?path to ghosthand-ui}
+OUT=${3:?output dir}
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+
+APP="$OUT/Ghosthand.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/ghosthand-ui"
+chmod +x "$APP/Contents/MacOS/ghosthand-ui"
+sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist.in" > "$APP/Contents/Info.plist"
+
+# AppIcon.icns from the one 1024 px PNG.
+ICONSET="$(mktemp -d)/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+  sips -z "$s" "$s" "$ROOT/packaging/icon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z "$((s * 2))" "$((s * 2))" "$ROOT/packaging/icon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp \
+    --entitlements "$HERE/entitlements.plist" --sign "$SIGN_IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
+codesign --verify --verbose "$APP"
+
+DMG="$OUT/ghosthand-desktop-$VERSION-macos-universal.dmg"
+STAGE="$(mktemp -d)"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+rm -f "$DMG"
+hdiutil create -volname "Ghosthand" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+fi
+echo "$DMG"
