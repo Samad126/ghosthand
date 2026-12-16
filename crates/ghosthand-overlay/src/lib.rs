@@ -10,6 +10,7 @@
 pub mod bar;
 pub mod cursor;
 pub mod font;
+pub mod md;
 pub mod render;
 pub mod surface;
 
@@ -41,6 +42,7 @@ enum Cmd {
 
 type StopCallback = Box<dyn Fn() + Send + Sync>;
 type ConfirmCallback = Box<dyn Fn(bool) + Send + Sync>;
+type MuteCallback = Box<dyn Fn() + Send + Sync>;
 
 pub struct X11Overlay {
     cursor: cursor::AiCursor,
@@ -49,6 +51,7 @@ pub struct X11Overlay {
     next_id: AtomicU64,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
     on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+    on_mute: Arc<Mutex<Option<MuteCallback>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -65,7 +68,13 @@ impl X11Overlay {
         let on_stop: Arc<Mutex<Option<StopCallback>>> = Arc::new(Mutex::new(None));
         let cursor = cursor::AiCursor::start(display)?;
         let on_confirm: Arc<Mutex<Option<ConfirmCallback>>> = Arc::new(Mutex::new(None));
-        let bar = bar::TopBar::start(display, on_stop.clone(), on_confirm.clone())?;
+        let on_mute: Arc<Mutex<Option<MuteCallback>>> = Arc::new(Mutex::new(None));
+        let bar = bar::TopBar::start(
+            display,
+            on_stop.clone(),
+            on_confirm.clone(),
+            on_mute.clone(),
+        )?;
         let cb = on_stop.clone();
         let handle = std::thread::Builder::new()
             .name("ghosthand-overlay".into())
@@ -82,6 +91,7 @@ impl X11Overlay {
             next_id: AtomicU64::new(1),
             on_stop,
             on_confirm,
+            on_mute,
             thread: Mutex::new(Some(handle)),
         }))
     }
@@ -103,6 +113,11 @@ impl X11Overlay {
     /// question shown with [`set_confirm`](Self::set_confirm).
     pub fn on_confirm(&self, f: impl Fn(bool) + Send + Sync + 'static) {
         *self.on_confirm.lock().unwrap() = Some(Box::new(f));
+    }
+
+    /// Called (on the overlay thread) when the user clicks "Stop listening" in the top bar.
+    pub fn on_stop_listening(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self.on_mute.lock().unwrap() = Some(Box::new(f));
     }
 
     /// Ask a question in the top bar with Allow / Deny buttons; `None` takes it away.
@@ -144,6 +159,7 @@ impl Overlay for X11Overlay {
             OverlayItem::Click { at } => self.cursor.click(at),
             OverlayItem::Focus { rect } => self.bar.place_on(Some(rect)),
             OverlayItem::Bar { text } | OverlayItem::Status { text } => self.bar.set_text(text),
+            OverlayItem::Reply { text } => self.bar.set_reply(Some(text)),
             other => self.send(Cmd::Draw(id, other))?,
         }
         Ok(id)
@@ -154,6 +170,7 @@ impl Overlay for X11Overlay {
     fn clear(&self) -> Result<()> {
         self.cursor.hide();
         self.bar.set_text("");
+        self.bar.set_reply(None);
         self.send(Cmd::Clear)
     }
 }

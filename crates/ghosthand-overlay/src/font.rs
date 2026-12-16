@@ -8,6 +8,30 @@ use std::sync::OnceLock;
 use tiny_skia::Pixmap;
 
 static FONT: OnceLock<Option<FontArc>> = OnceLock::new();
+static BOLD: OnceLock<Option<FontArc>> = OnceLock::new();
+
+const BOLD_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/truetype/cantarell/Cantarell-Bold.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+];
+
+/// The bold face if one is installed; otherwise bold is faked by drawing the regular face twice.
+fn bold_font() -> Option<&'static FontArc> {
+    BOLD.get_or_init(|| {
+        BOLD_CANDIDATES
+            .iter()
+            .find_map(|p| std::fs::read(p).ok())
+            .and_then(|b| FontArc::try_from_vec(b).ok())
+    })
+    .as_ref()
+}
 
 const CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
@@ -34,7 +58,13 @@ fn font() -> Option<&'static FontArc> {
 
 /// Width of `text` at pixel size `size`.
 pub fn measure(text: &str, size: f32) -> f32 {
-    match font() {
+    measure_styled(text, size, false)
+}
+
+/// Like [`measure`], for bold text when `bold`.
+pub fn measure_styled(text: &str, size: f32, bold: bool) -> f32 {
+    let face = if bold { bold_font().or(font()) } else { font() };
+    match face {
         Some(f) => {
             let sc = f.as_scaled(PxScale::from(size));
             let mut w = 0.0;
@@ -72,7 +102,37 @@ pub fn fit(text: &str, size: f32, max_w: f32) -> String {
 
 /// Draw `text` with its left edge at `x` and vertical centre at `cy`.
 pub fn draw(pm: &mut Pixmap, x: f32, cy: f32, size: f32, text: &str, color: Color) {
-    let Some(f) = font() else {
+    draw_styled(pm, x, cy, size, text, color, false);
+}
+
+/// Like [`draw`], in bold when `bold`.
+pub fn draw_styled(
+    pm: &mut Pixmap,
+    x: f32,
+    cy: f32,
+    size: f32,
+    text: &str,
+    color: Color,
+    bold: bool,
+) {
+    let face = if bold { bold_font() } else { None };
+    // No bold face installed: thicken the regular one with a second, offset pass.
+    if bold && face.is_none() && font().is_some() {
+        draw_with(pm, x + 0.7, cy, size, text, color, font());
+    }
+    draw_with(pm, x, cy, size, text, color, face.or(font()));
+}
+
+fn draw_with(
+    pm: &mut Pixmap,
+    x: f32,
+    cy: f32,
+    size: f32,
+    text: &str,
+    color: Color,
+    face: Option<&'static FontArc>,
+) {
+    let Some(f) = face else {
         crate::render::draw_bitmap_text(pm, x as i32, (cy - 8.0) as i32, text, color);
         return;
     };

@@ -1,6 +1,7 @@
 //! The floating top bar: a mic indicator, what Ghosthand is doing (or hearing), and Stop.
 
 use crate::font;
+use crate::md;
 use crate::surface::Surface;
 use ghosthand_core::geometry::Rect;
 use ghosthand_core::overlay::Color;
@@ -15,6 +16,12 @@ use x11rb::protocol::Event;
 
 pub const W: u32 = 720;
 pub const H: u32 = 48;
+/// The window is tall enough for the longest reply; the part below the pill is transparent
+/// (outside the window shape), so a one-line bar still looks like a one-line bar.
+pub const MAX_H: u32 = 200;
+const LINE_H: f32 = 21.0;
+const REPLY_SIZE: f32 = 15.0;
+const REPLY_MAX_LINES: usize = 7;
 pub const TOP_MARGIN: i32 = 12;
 
 const FILL: Color = Color(24, 24, 32, 255);
@@ -30,6 +37,17 @@ const RAISED: Color = Color(52, 56, 62, 255);
 /// Where the Stop button sits inside the bar window.
 pub fn stop_rect() -> Rect {
     Rect::new(W as i32 - 98, 9, 84, 30)
+}
+
+/// The "Stop listening" button, shown while the microphone is on; it sits left of Stop (or at the
+/// right end when there is no Stop button).
+pub fn mic_rect(stop: bool) -> Rect {
+    let right = if stop {
+        W as i32 - 98 - 8
+    } else {
+        W as i32 - 14
+    };
+    Rect::new(right - 124, 9, 124, 30)
 }
 
 /// The Allow button, shown while a question is pending (where Stop normally is).
@@ -85,12 +103,40 @@ pub struct BarState {
     pub stop: bool,
     /// A question waiting for Allow / Deny. It replaces the text and the Stop button.
     pub prompt: Option<String>,
+    /// The AI's answer, as Markdown (bold, lists, ...). The bar grows to fit it.
+    pub reply: Option<String>,
 }
 
 impl BarState {
-    pub fn visible(&self) -> bool {
-        !self.text.is_empty() || self.listening || self.prompt.is_some()
+    /// Is the "Stop listening" button showing? (A question or an answer takes the bar over.)
+    pub fn mic_button(&self) -> bool {
+        self.listening && self.prompt.is_none() && self.reply_lines().is_none()
     }
+
+    pub fn visible(&self) -> bool {
+        !self.text.is_empty() || self.listening || self.prompt.is_some() || self.reply.is_some()
+    }
+
+    /// The laid-out reply, when one is showing (a question takes priority).
+    fn reply_lines(&self) -> Option<Vec<md::Line>> {
+        let r = self.reply.as_ref().filter(|_| self.prompt.is_none())?;
+        let l = md::layout(r, REPLY_SIZE, W as f32 - 26.0 - 50.0, REPLY_MAX_LINES);
+        (!l.is_empty()).then_some(l)
+    }
+
+    /// Height of the pill: one line's worth, or as tall as the reply needs.
+    pub fn height(&self) -> u32 {
+        match self.reply_lines() {
+            Some(l) => ((l.len() as f32 * LINE_H + 24.0).ceil() as u32).clamp(H, MAX_H),
+            None => H,
+        }
+    }
+}
+
+/// How long a reply stays up: long enough to read, but it is only a glance.
+fn reply_duration(text: &str) -> Duration {
+    let ms = 4_000 + 55 * text.chars().count() as u64;
+    Duration::from_millis(ms.clamp(6_000, 25_000))
 }
 
 fn button(pm: &mut Pixmap, r: Rect, fill: Color, label: &str, ink: Color) {
@@ -114,11 +160,40 @@ fn button(pm: &mut Pixmap, r: Rect, fill: Color, label: &str, ink: Color) {
     );
 }
 
+fn reply_h(lines: &Option<Vec<md::Line>>) -> f32 {
+    lines.as_ref().map_or(0.0, |l| l.len() as f32 * LINE_H)
+}
+
+fn draw_reply(pm: &mut Pixmap, lines: &[md::Line], top: f32) {
+    let space = font::measure(" ", REPLY_SIZE);
+    for (i, l) in lines.iter().enumerate() {
+        let cy = top + (i as f32 + 0.5) * LINE_H;
+        if let Some((mx, m)) = &l.marker {
+            font::draw(pm, 50.0 + mx, cy, REPLY_SIZE, m, MUTED);
+        }
+        let mut x = 50.0 + l.x;
+        for (w, st) in &l.words {
+            let color = if st.code {
+                AMBER
+            } else if st.bold {
+                Color(255, 254, 250, 255)
+            } else if st.italic {
+                BONE
+            } else {
+                TEXT
+            };
+            font::draw_styled(pm, x, cy, REPLY_SIZE, w, color, st.bold);
+            x += font::measure_styled(w, REPLY_SIZE, st.bold) + space;
+        }
+    }
+}
+
 /// `pulse` in 0..1 animates the mic ring while listening.
 pub fn render(s: &BarState, pulse: f32) -> Pixmap {
-    let mut pm = Pixmap::new(W, H).expect("pixmap");
-    let (w, h) = (W as f32, H as f32);
-    if let Some(p) = rrect(0.5, 0.5, w - 1.0, h - 1.0, h / 2.0 - 0.5) {
+    let mut pm = Pixmap::new(W, MAX_H).expect("pixmap");
+    let reply = s.reply_lines();
+    let (w, h) = (W as f32, s.height() as f32);
+    if let Some(p) = rrect(0.5, 0.5, w - 1.0, h - 1.0, (h / 2.0).min(24.0) - 0.5) {
         pm.fill_path(
             &p,
             &paint(FILL),
@@ -138,7 +213,14 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
         );
     }
     // Indicator: pulsing red while listening, a steady bone dot while working.
-    let (cx, cy) = (27.0, h / 2.0);
+    let (cx, cy) = (
+        27.0,
+        if reply.is_some() {
+            (h - reply_h(&reply)) / 2.0 + LINE_H / 2.0
+        } else {
+            h / 2.0
+        },
+    );
     let mut pb = PathBuilder::new();
     if s.listening {
         pb.push_circle(cx, cy, 5.5);
@@ -177,12 +259,21 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
             );
         }
     }
+    if let Some(lines) = &reply {
+        draw_reply(&mut pm, lines, (h - reply_h(&reply)) / 2.0);
+        return pm;
+    }
     let right = if s.prompt.is_some() {
         w - 204.0
     } else if s.stop {
         w - 112.0
     } else {
         w - 26.0
+    };
+    let right = if s.mic_button() {
+        mic_rect(s.stop).x as f32 - 14.0
+    } else {
+        right
     };
     let max_w = right - 50.0;
     let (text, color) = if let Some(q) = &s.prompt {
@@ -200,6 +291,9 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
         &font::fit(&text, 15.0, max_w),
         color,
     );
+    if s.mic_button() {
+        button(&mut pm, mic_rect(s.stop), RAISED, "Stop listening", TEXT);
+    }
     if s.prompt.is_some() {
         button(&mut pm, deny_rect(), RAISED, "Deny", TEXT);
         button(&mut pm, allow_rect(), BONE, "Allow", INK);
@@ -230,6 +324,8 @@ pub fn render(s: &BarState, pulse: f32) -> Pixmap {
 type StopCallback = Box<dyn Fn() + Send + Sync>;
 /// Called with `true` for Allow and `false` for Deny.
 type ConfirmCallback = Box<dyn Fn(bool) + Send + Sync>;
+/// Called when the user clicks "Stop listening".
+type MuteCallback = Box<dyn Fn() + Send + Sync>;
 
 enum Cmd {
     Text(String),
@@ -237,6 +333,8 @@ enum Cmd {
     Stop(bool),
     /// Ask this question with Allow / Deny buttons (`None` takes it away).
     Prompt(Option<String>),
+    /// Show the AI's answer (Markdown) for a while; `None` takes it away.
+    Reply(Option<String>),
     /// Put the bar on this monitor (`None` = follow the mouse pointer).
     Place(Option<Rect>),
     Quit,
@@ -252,13 +350,19 @@ impl TopBar {
         display: Option<&str>,
         on_stop: Arc<Mutex<Option<StopCallback>>>,
         on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+        on_mute: Arc<Mutex<Option<MuteCallback>>>,
     ) -> Result<Self> {
-        let surf = Surface::new(display, W, H, EventMask::BUTTON_PRESS | EventMask::EXPOSURE)?;
+        let surf = Surface::new(
+            display,
+            W,
+            MAX_H,
+            EventMask::BUTTON_PRESS | EventMask::EXPOSURE,
+        )?;
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ghosthand-top-bar".into())
             .spawn(move || {
-                if let Err(e) = run(surf, rx, on_stop, on_confirm) {
+                if let Err(e) = run(surf, rx, on_stop, on_confirm, on_mute) {
                     tracing::error!("top bar stopped: {e}");
                 }
             })
@@ -286,6 +390,12 @@ impl TopBar {
         let _ = self.tx.send(Cmd::Stop(on));
     }
 
+    /// Show the AI's answer, Markdown allowed. It goes away by itself, on a click, or when new
+    /// status text arrives.
+    pub fn set_reply(&self, text: Option<String>) {
+        let _ = self.tx.send(Cmd::Reply(text));
+    }
+
     /// Show (or clear) a question with Allow / Deny buttons.
     pub fn set_prompt(&self, q: Option<String>) {
         let _ = self.tx.send(Cmd::Prompt(q));
@@ -306,12 +416,14 @@ fn run(
     rx: mpsc::Receiver<Cmd>,
     on_stop: Arc<Mutex<Option<StopCallback>>>,
     on_confirm: Arc<Mutex<Option<ConfirmCallback>>>,
+    on_mute: Arc<Mutex<Option<MuteCallback>>>,
 ) -> Result<()> {
     let mut st = BarState::default();
     let mut placed: Option<Rect> = None;
     let mut last_pos = (i32::MIN, i32::MIN);
     let mut was_visible = false;
     let mut dirty = false;
+    let mut reply_until: Option<Instant> = None;
     let started = Instant::now();
     let quit = AtomicBool::new(false);
     while !quit.load(Ordering::SeqCst) {
@@ -328,7 +440,20 @@ fn run(
                 }
                 for c in cmds {
                     match c {
-                        Cmd::Text(t) => st.text = t,
+                        Cmd::Text(t) => {
+                            // New status text means work resumed: the old answer is stale.
+                            if !t.is_empty() {
+                                st.reply = None;
+                            }
+                            st.text = t;
+                        }
+                        Cmd::Reply(r) => {
+                            reply_until = r.as_deref().map(|t| Instant::now() + reply_duration(t));
+                            st.reply = r.filter(|t| !t.trim().is_empty());
+                            if st.reply.is_none() {
+                                reply_until = None;
+                            }
+                        }
                         Cmd::Listening(l) => st.listening = l,
                         Cmd::Stop(s) => st.stop = s,
                         Cmd::Prompt(q) => st.prompt = q,
@@ -339,6 +464,11 @@ fn run(
                 dirty = true;
             }
             Err(RecvTimeoutError::Timeout) => {
+                if reply_until.is_some_and(|t| Instant::now() >= t) {
+                    reply_until = None;
+                    st.reply = None;
+                    dirty = true;
+                }
                 if st.listening && st.visible() {
                     dirty = true; // pulse animation
                 }
@@ -365,12 +495,20 @@ fn run(
                 }
                 let pulse = (started.elapsed().as_secs_f32() * 1.1) % 1.0;
                 surf.present(&render(&st, pulse))?;
+                let reply_rect = Rect::new(0, 0, W, st.height());
                 surf.set_input(&if st.prompt.is_some() {
                     vec![deny_rect(), allow_rect()]
-                } else if st.stop {
-                    vec![stop_rect()]
+                } else if st.reply_lines().is_some() {
+                    vec![reply_rect] // a click anywhere on the answer dismisses it
                 } else {
-                    vec![]
+                    let mut r = vec![];
+                    if st.stop {
+                        r.push(stop_rect());
+                    }
+                    if st.mic_button() {
+                        r.push(mic_rect(st.stop));
+                    }
+                    r
                 })?;
                 surf.show()?;
                 was_visible = true;
@@ -388,7 +526,11 @@ fn run(
         for ev in surf.events()? {
             if let Event::ButtonPress(b) = ev {
                 let p = ghosthand_core::Point::new(b.event_x as i32, b.event_y as i32);
-                if st.prompt.is_some() {
+                if st.prompt.is_none() && st.reply_lines().is_some() {
+                    st.reply = None;
+                    reply_until = None;
+                    dirty = true;
+                } else if st.prompt.is_some() {
                     let answer = if allow_rect().contains(p) {
                         Some(true)
                     } else if deny_rect().contains(p) {
@@ -401,6 +543,10 @@ fn run(
                     }
                 } else if st.stop && stop_rect().contains(p) {
                     if let Some(cb) = on_stop.lock().unwrap().as_ref() {
+                        cb();
+                    }
+                } else if st.mic_button() && mic_rect(st.stop).contains(p) {
+                    if let Some(cb) = on_mute.lock().unwrap().as_ref() {
                         cb();
                     }
                 }
@@ -426,6 +572,7 @@ mod tests {
             listening: false,
             stop: true,
             prompt: None,
+            reply: None,
         };
         let pm = render(&s, 0.0);
         assert_eq!(px(&pm, 0, 0)[3], 0, "corner is cut by the pill");
@@ -455,6 +602,7 @@ mod tests {
             listening: false,
             stop: true,
             prompt: Some("Allow? this presses the button \"Send\"".into()),
+            reply: None,
         };
         assert!(s.visible());
         let pm = render(&s, 0.0);
@@ -485,12 +633,48 @@ mod tests {
     }
 
     #[test]
+    fn listening_shows_a_stop_listening_button_that_never_covers_stop() {
+        let s = BarState {
+            listening: true,
+            stop: true,
+            ..Default::default()
+        };
+        assert!(s.mic_button());
+        let (m, st) = (mic_rect(true), stop_rect());
+        assert!(m.x + m.width as i32 <= st.x, "left of Stop, not on it");
+        let pm = render(&s, 0.0);
+        assert_eq!(
+            px(&pm, (m.x + 4) as u32, (m.y + 4) as u32)[..3],
+            [52, 56, 62]
+        );
+        // Alone, it takes the right end; a question or an answer hides it.
+        let alone = mic_rect(false);
+        assert!(alone.x + alone.width as i32 <= W as i32);
+        assert!(!BarState {
+            listening: false,
+            ..s.clone()
+        }
+        .mic_button());
+        assert!(!BarState {
+            prompt: Some("Allow?".into()),
+            ..s.clone()
+        }
+        .mic_button());
+        assert!(!BarState {
+            reply: Some("Done".into()),
+            ..s
+        }
+        .mic_button());
+    }
+
+    #[test]
     fn listening_dot_is_red_and_pulses() {
         let s = BarState {
             text: String::new(),
             listening: true,
             stop: false,
             prompt: None,
+            reply: None,
         };
         let a = render(&s, 0.0);
         let b = render(&s, 0.9);
@@ -498,6 +682,43 @@ mod tests {
         assert_ne!(a.data(), b.data());
         assert!(s.visible());
         assert!(!BarState::default().visible());
+    }
+
+    #[test]
+    fn a_reply_grows_the_pill_and_shows_bold_and_lists() {
+        let s = BarState {
+            reply: Some("Found **3 files**:\n- a.txt\n- b.txt\n- c.txt".into()),
+            ..Default::default()
+        };
+        assert!(s.visible());
+        assert_eq!(s.reply_lines().unwrap().len(), 4);
+        assert!(s.height() > H && s.height() <= MAX_H);
+        let pm = render(&s, 0.0);
+        assert_eq!((pm.width(), pm.height()), (W, MAX_H));
+        assert_eq!(px(&pm, W / 2, s.height() / 2)[3], 255, "body is filled");
+        assert_eq!(
+            px(&pm, W / 2, s.height() + 6)[3],
+            0,
+            "below the pill is outside the shape"
+        );
+        // A short answer stays a one-line bar, and a question takes priority over it.
+        let one = BarState {
+            reply: Some("Done.".into()),
+            ..Default::default()
+        };
+        assert_eq!(one.height(), H);
+        let q = BarState {
+            prompt: Some("Allow?".into()),
+            ..s
+        };
+        assert!(q.reply_lines().is_none());
+    }
+
+    #[test]
+    fn reply_stays_up_longer_when_it_is_longer() {
+        assert!(reply_duration("ok") >= Duration::from_secs(6));
+        assert!(reply_duration(&"x".repeat(300)) > reply_duration("ok"));
+        assert!(reply_duration(&"x".repeat(5000)) <= Duration::from_secs(25));
     }
 
     #[test]

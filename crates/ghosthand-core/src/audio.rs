@@ -280,7 +280,17 @@ pub fn is_noise(text: &str) -> bool {
     // `to_lowercase` turns the Turkic capital İ into "i" plus a combining dot; drop the dot.
     let t = text.trim().to_lowercase().replace('\u{307}', "");
     let bare = t.trim_matches(|c: char| !c.is_alphanumeric());
-    t.chars().filter(|c| c.is_alphanumeric()).count() < 2
+    // A decode that loops ("the the the the ...") runs into the token limit; that is never speech.
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    let looping = words.len() >= 6
+        && words
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            * 4
+            <= words.len();
+    looping
+        || t.chars().filter(|c| c.is_alphanumeric()).count() < 2
         || matches!(bare, "you" | "thank you" | "thanks for watching" | "bye")
         // The same hallucination in Azerbaijani and Turkish ("thanks for watching"), which Whisper
         // writes for near-silence. Prefixes, because it adds endings ("...təşəkkürlər", "...edirik").
@@ -303,6 +313,7 @@ mod tests {
             "İzlediğiniz için teşekkürler.",
             "a",
             "",
+            "the the the the the the the the",
         ] {
             assert!(is_noise(junk), "{junk:?}");
         }

@@ -57,6 +57,9 @@ pub enum OverlayItem {
     Focus { rect: Rect },
     /// Text for the floating top bar: the current action, thought or live transcript.
     Bar { text: String },
+    /// The AI's answer for the top bar, as light Markdown (**bold**, lists, `code`). It grows the
+    /// bar and goes away by itself after a few seconds.
+    Reply { text: String },
 }
 
 pub type OverlayId = u64;
