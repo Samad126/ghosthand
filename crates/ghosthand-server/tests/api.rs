@@ -501,7 +501,7 @@ async fn voice_audio_endpoint() {
     .await;
     let id = json_of(&b)["id"].as_str().unwrap().to_string();
     let uri = format!("/v1/sessions/{id}/audio");
-    let pcm = Pcm::new(16_000, vec![100; 3200]);
+    let pcm = Pcm::new(16_000, vec![100; 1600]);
 
     let send = |body: Vec<u8>, ctype: &str, uri: String| {
         let app = app.clone();
