@@ -58,6 +58,9 @@ pub struct Engine {
     confirms: Arc<ghosthand_core::confirm::ConfirmBroker>,
     kill: Mutex<Option<KillSwitch>>,
     voice: Mutex<Option<VoiceRun>>,
+    /// The settings the voice hotkey starts listening with (those of the last Listen / Save).
+    remembered: Mutex<Option<(RunSettings, bool)>>,
+    hotkey: Mutex<Option<KillSwitch>>,
 }
 
 struct VoiceRun {
@@ -107,6 +110,8 @@ impl Engine {
             confirms,
             kill: Mutex::new(kill),
             voice: Mutex::new(None),
+            remembered: Mutex::new(None),
+            hotkey: Mutex::new(None),
         }
     }
 
@@ -357,6 +362,48 @@ impl Engine {
         if let Some(s) = self.current.lock().unwrap().as_ref() {
             s.send_message(text);
         }
+    }
+
+    /// Remember the settings the voice hotkey should listen with.
+    pub fn remember(&self, s: RunSettings, early: bool) {
+        *self.remembered.lock().unwrap() = Some((s, early));
+    }
+
+    /// Watch for the voice hotkey (`None` or blank turns it off). Replaces any earlier one.
+    /// Returns what is wrong with the combination, if anything.
+    pub fn set_hotkey(self: &Arc<Self>, text: Option<&str>) -> Result<(), String> {
+        *self.hotkey.lock().unwrap() = None;
+        let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+            return Ok(());
+        };
+        let chord = ghosthand_platform::watch::Chord::parse(text)?;
+        // A weak reference: the watcher lives inside the engine and must not keep it alive.
+        let me = Arc::downgrade(self);
+        let watch = ghosthand_platform::watch::spawn_hotkey(None, chord, move || {
+            if let Some(e) = me.upgrade() {
+                e.toggle_listening();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+        *self.hotkey.lock().unwrap() = Some(watch);
+        Ok(())
+    }
+
+    /// What the voice hotkey does: stop listening if it is on, else start it.
+    pub fn toggle_listening(self: &Arc<Self>) {
+        if self.is_listening() {
+            self.stop_listening();
+        } else {
+            let remembered = self.remembered.lock().unwrap().clone();
+            match remembered {
+                Some((s, early)) => self.start_listening(s, early),
+                None => self.set_problem(
+                    "Open Ghosthand once so it knows your settings, then try the hotkey again",
+                ),
+            }
+        }
+        // The key was pressed in another application: wake the window so it shows the change.
+        self.ctx.request_repaint();
     }
 
     pub fn is_listening(&self) -> bool {

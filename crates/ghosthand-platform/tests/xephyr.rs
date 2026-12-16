@@ -188,3 +188,92 @@ fn x11_end_to_end() {
     // refuses non-http URLs
     assert!(p.open_url("file:///etc/passwd").is_err());
 }
+
+/// Press `keys` in order (down), then release them in reverse, like a person pressing a chord.
+fn chord(p: &X11Platform, keys: &[&str]) {
+    for k in keys {
+        p.key(k, true).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    // Held long enough for the 15 ms poll to see it.
+    std::thread::sleep(Duration::from_millis(120));
+    for k in keys.iter().rev() {
+        p.key(k, false).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(80));
+}
+
+fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !f() {
+        assert!(
+            std::time::Instant::now() < end,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_hotkey_fires_once_per_exact_press_on_real_x11() {
+    use ghosthand_platform::watch::{spawn_hotkey, Chord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let Some(server) = start(95) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let p = X11Platform::connect_display(Some(&server.display)).unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let _watch = spawn_hotkey(
+        Some(&server.display),
+        Chord::parse("ctrl+alt+v").unwrap(),
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+    )
+    .unwrap();
+
+    // The right chord: once.
+    chord(&p, &["Control_L", "Alt_L", "v"]);
+    wait_until("the first press", || hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Holding it longer is still one press; a second press is a second hit.
+    std::thread::sleep(Duration::from_millis(350)); // past the bounce guard
+    chord(&p, &["Control_L", "Alt_L", "v"]);
+    wait_until("the second press", || hits.load(Ordering::SeqCst) >= 2);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    // Not the chord: a missing modifier, an extra one, the key alone.
+    std::thread::sleep(Duration::from_millis(350));
+    chord(&p, &["Control_L", "v"]);
+    chord(&p, &["Control_L", "Alt_L", "Shift_L", "v"]);
+    chord(&p, &["v"]);
+    chord(&p, &["Alt_L", "v"]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "only the exact chord counts"
+    );
+}
+
+#[test]
+fn a_hotkey_on_a_key_the_layout_lacks_is_an_error_not_a_silent_failure() {
+    use ghosthand_platform::watch::{spawn_hotkey, Chord};
+    let Some(server) = start(94) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    // F24 is a valid name but is normally not on the keyboard.
+    let r = spawn_hotkey(
+        Some(&server.display),
+        Chord::parse("ctrl+f24").unwrap(),
+        || {},
+    );
+    if let Err(e) = r {
+        assert!(e.to_string().contains("layout"), "{e}");
+    } // (a layout that does have F24 is also fine)
+}

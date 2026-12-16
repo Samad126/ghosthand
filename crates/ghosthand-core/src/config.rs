@@ -436,6 +436,10 @@ pub struct VoiceConfig {
     pub wake_words: Vec<String>,
     /// Extra single words or phrases that stop the running task (besides "stop", "cancel", …).
     pub cancel_words: Vec<String>,
+    /// A global key combination that turns voice mode on and off from anywhere, such as
+    /// `"ctrl+alt+v"`. Off (unset) by default: a shortcut that opens the microphone should be
+    /// something you chose. The keys still reach the focused app, so pick a free combination.
+    pub hotkey: Option<String>,
     /// Extra words that mean "yes" when Ghosthand asks "Allow?" (besides yes, ok, allow, bəli, …).
     pub approve_words: Vec<String>,
     /// Extra words that mean "no" to that question (besides no, deny, yox, xeyr, …).
@@ -472,6 +476,7 @@ impl Default for VoiceConfig {
             narrate: false,
             ignore_unaddressed: false,
             wake_words: vec!["ghosthand".into()],
+            hotkey: None,
             approve_words: vec![],
             deny_words: vec![],
             cancel_words: [
@@ -704,6 +709,15 @@ mod tests {
         let t = c.to_toml().unwrap();
         assert!(!t.contains("sk-secret"));
         assert!(Config::from_toml(&t).is_ok());
+    }
+
+    #[test]
+    fn the_voice_hotkey_is_off_unless_set() {
+        assert_eq!(VoiceConfig::default().hotkey, None);
+        let c = Config::from_toml("[voice]\nhotkey = \"ctrl+alt+v\"\n").unwrap();
+        assert_eq!(c.voice.hotkey.as_deref(), Some("ctrl+alt+v"));
+        let back = Config::from_toml(&c.to_toml().unwrap()).unwrap();
+        assert_eq!(back.voice.hotkey.as_deref(), Some("ctrl+alt+v"));
     }
 
     #[test]
