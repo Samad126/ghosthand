@@ -7,6 +7,8 @@ pub mod apps;
 pub mod keys;
 pub mod keysource;
 pub mod watch;
+#[cfg(windows)]
+pub mod win32;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
@@ -14,7 +16,7 @@ pub use ghosthand_core::mock::MockPlatform;
 
 use ghosthand_core::monitors::MonitorInfo;
 use ghosthand_core::platform::Platform;
-use ghosthand_core::{Error, Result};
+use ghosthand_core::Result;
 use std::sync::Arc;
 
 /// Connect to the native desktop.
@@ -27,13 +29,17 @@ pub fn default_platform() -> Result<Arc<dyn Platform>> {
             } else {
                 "DISPLAY is not set; no X11 server to control"
             };
-            return Err(Error::Unsupported(hint.into()));
+            return Err(ghosthand_core::Error::Unsupported(hint.into()));
         }
         Ok(Arc::new(x11::X11Platform::connect()?))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        Err(Error::Unsupported(
+        Ok(Arc::new(win32::WindowsPlatform::connect()?))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        Err(ghosthand_core::Error::Unsupported(
             "this operating system has no Ghosthand backend yet".into(),
         ))
     }
@@ -46,10 +52,15 @@ pub fn query_monitors(display: Option<&str>) -> Result<Vec<MonitorInfo>> {
     {
         x11::query_monitors(display)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
         let _ = display;
-        Err(Error::Unsupported(
+        win32::WindowsPlatform::connect()?.monitors()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = display;
+        Err(ghosthand_core::Error::Unsupported(
             "this operating system has no Ghosthand backend yet".into(),
         ))
     }
@@ -61,7 +72,11 @@ pub fn count_launchable_apps() -> Option<usize> {
     {
         Some(apps::count_entries(&apps::data_dirs()))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        Some(win32::count_shortcuts())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         None
     }
