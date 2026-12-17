@@ -913,15 +913,14 @@ impl App {
                     });
                 });
             });
+            ui.add_space(6.0);
+            let (status, ready) = self.voice_status();
+            ui.label(RichText::new(status).size(12.0).color(if ready { OK } else { WARN }));
 
             ui.add_space(18.0);
             self.updater.settings_ui(ui, &mut self.cfg.update.check);
 
             ui.add_space(18.0);
-            ui.add_space(6.0);
-            let (status, ready) = self.voice_status();
-            ui.label(RichText::new(status).size(12.0).color(if ready { OK } else { WARN }));
-            ui.add_space(14.0);
             let root = veilrig_voice::models::model_root(self.cfg.voice.model_dir.as_deref());
             self.speech.ui(ui, &root);
 
