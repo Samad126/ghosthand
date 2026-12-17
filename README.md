@@ -114,12 +114,22 @@ Add `--speak` (or `voice.speak = true`) and the agent reads its final answer alo
 
 Speech-to-text is separate from your model: Anthropic, for example, has none, so the default transcriber (OpenAI's) needs its own `OPENAI_API_KEY`. If **no key and no `voice.base_url` is configured**, Veilrig looks for a Whisper-compatible server already running on your own machine (`127.0.0.1` ports 8178, 8080, 8000 and 9000, which cover `whisper.cpp`'s `whisper-server`, faster-whisper and Speaches style servers) and uses it, so audio never leaves the computer. A server counts only if it really answers `POST /v1/audio/transcriptions` with JSON containing `text`; a web server that merely uses the port is ignored. `veilrig doctor` and the desktop app say when this happens. If neither a key nor a local server is found, voice is unavailable and the error says what to do; typed tasks keep working. Anything you configure (a key, `voice.base_url`, `stt = "gemini"`) always wins, and `voice.local_fallback = false` turns this off. Veilrig does not start a Whisper server for you; to avoid running one, use the built-in engine below.
 
-### A speech model built in: no key, no server (`--features local-stt`)
+### Voice setup: pick one
 
-Veilrig can run the speech-to-text model **inside its own process**, so voice works with no key and no separate server, and audio never leaves the machine. It is optional and **off by default**, because it makes the build heavier (see the costs below):
+| You want | Do this |
+|---|---|
+| **No key, audio stays on this computer** | Desktop app: **Settings > Voice > Speech to text: Built-in**, then download a speech model once. CLI: `veilrig speech-model install`. The installers (0.2.1 and later) include the engine. |
+| **OpenAI** | Settings > Voice > *OpenAI-compatible*, paste the key (saved privately on this computer), or set `OPENAI_API_KEY`. |
+| **Gemini** | Settings > Voice > *Gemini*, paste the key, or set `GEMINI_API_KEY`. |
+| **A local Whisper server** | Run one on `127.0.0.1:8178`; it is found automatically. |
+| **Nothing** | Type your task instead. Everything except voice works without any of this. |
+
+### A speech model built in: no key, no server
+
+Veilrig can run the speech-to-text model **inside its own process**, so voice works with no key and no separate server, and audio never leaves the machine. The installers include it. If you build from source or use `cargo install veilrig`, it is **off by default**, because it makes the build heavier (see the costs below) and downloads a prebuilt ONNX Runtime while building; turn it on with `--features local-stt`:
 
 ```bash
-cargo build --release --features local-stt    # the engine: sherpa-onnx (ONNX Runtime, statically linked)
+cargo build --release --features local-stt    # (from source) the engine: sherpa-onnx (ONNX Runtime, statically linked)
 veilrig speech-model install                # you choose; nothing is downloaded without that
 ```
 
@@ -485,7 +495,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 
 ## Honest limitations
 
-* **The built-in speech engine is opt-in and lightly tested on real audio.** It needs `--features local-stt` and a downloaded model (see above), adds about 40 MB to the binary, and was measured on one English clip on one machine. Azerbaijani goes through Whisper, which was **not tested on real Azerbaijani speech**. It decodes one thing at a time: while it transcribes a final request, partial transcripts are skipped rather than queued, and speech longer than 30 s is cut at 30 s. Only English (Moonshine) and Whisper-family models are offered; there is no streaming recogniser, so partials re-transcribe the utterance so far.
+* **The built-in speech engine is lightly tested on real audio.** The installers include it; a source build needs `--features local-stt`. Either way it needs a downloaded model (see above), adds about 40 MB to the binary, and was measured on one English clip on one machine. Azerbaijani goes through Whisper, which was **not tested on real Azerbaijani speech**. It decodes one thing at a time: while it transcribes a final request, partial transcripts are skipped rather than queued, and speech longer than 30 s is cut at 30 s. Only English (Moonshine) and Whisper-family models are offered; there is no streaming recogniser, so partials re-transcribe the utterance so far.
 * **Windows and macOS are new and have not been exercised on real machines by the author** (see "How far each system is"). On Linux only X11 / XWayland is supported; pure-Wayland sessions are not (`doctor` says so).
 * **The screen sampler is not video either.** It is one frame a second at most, only while you speak, and it makes little difference to speed (see above).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Veilrig sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.

@@ -137,7 +137,7 @@ impl SpeechModels {
         if !veilrig_voice::engine_compiled() {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("This build has no speech engine, so installed models are not used yet. Build with --features local-stt.")
+                RichText::new("This build has no built-in speech engine, so installed models are not used. Use an OpenAI or Gemini key above, or install a newer build.")
                     .size(12.0)
                     .color(WARN),
             );

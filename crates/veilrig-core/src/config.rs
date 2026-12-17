@@ -553,24 +553,38 @@ impl VoiceConfig {
             std::env::var("OPENAI_API_KEY")
                 .ok()
                 .filter(|v| !v.is_empty())
+                .or_else(|| crate::secrets::load("OPENAI_API_KEY"))
         })
     }
+    /// The environment variable the speech key comes from (also the name it is saved under in
+    /// `secrets.toml`). Empty for engines that need no key.
+    pub fn key_name(&self) -> String {
+        self.api_key_env
+            .clone()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or_else(|| {
+                match self.stt {
+                    SttKind::Openai => "OPENAI_API_KEY",
+                    SttKind::Gemini => "GEMINI_API_KEY",
+                    SttKind::Mock | SttKind::Local => "",
+                }
+                .to_string()
+            })
+    }
+
+    /// A key given directly, else the environment variable, else the one saved on this machine.
     pub fn resolve_api_key(&self) -> Option<String> {
         if let Some(k) = &self.api_key {
             return Some(k.clone());
         }
-        let env = self.api_key_env.clone().unwrap_or_else(|| {
-            match self.stt {
-                SttKind::Openai => "OPENAI_API_KEY",
-                SttKind::Gemini => "GEMINI_API_KEY",
-                SttKind::Mock | SttKind::Local => "",
-            }
-            .to_string()
-        });
+        let env = self.key_name();
         if env.is_empty() {
             return None;
         }
-        std::env::var(env).ok().filter(|v| !v.is_empty())
+        std::env::var(&env)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| crate::secrets::load(&env))
     }
 }
 
@@ -634,7 +648,13 @@ pub struct Config {
 
 impl Config {
     pub fn from_toml(s: &str) -> Result<Self> {
-        toml::from_str(s).map_err(|e| Error::Config(e.to_string()))
+        let mut cfg: Self = toml::from_str(s).map_err(|e| Error::Config(e.to_string()))?;
+        // Before 0.2 the project was called "ghosthand" and its default wake word was that name.
+        // A config saved with just that default gets the new default; a custom list is kept.
+        if cfg.voice.wake_words == ["ghosthand"] {
+            cfg.voice.wake_words = VoiceConfig::default().wake_words;
+        }
+        Ok(cfg)
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -665,6 +685,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_default_wake_word_is_upgraded_but_custom_lists_are_kept() {
+        let old = Config::from_toml("[voice]\nwake_words = [\"ghosthand\"]\n").unwrap();
+        assert_eq!(old.voice.wake_words, vec!["veilrig".to_string()]);
+        let custom =
+            Config::from_toml("[voice]\nwake_words = [\"jarvis\", \"ghosthand\"]\n").unwrap();
+        assert_eq!(
+            custom.voice.wake_words,
+            vec!["jarvis".to_string(), "ghosthand".to_string()]
+        );
+    }
 
     #[test]
     fn parses_partial_toml() {

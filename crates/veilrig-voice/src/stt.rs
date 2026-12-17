@@ -404,7 +404,7 @@ pub fn build_stt_using(
                         )?));
                     }
                 }
-                return Err(Error::Config("no speech-to-text available. Type your task instead, or: set $OPENAI_API_KEY (or voice.api_key), set voice.stt = \"gemini\" with $GEMINI_API_KEY, install a built-in model (`veilrig speech-model install`, needs a build with `--features local-stt`), or start a local Whisper server (for example whisper.cpp's whisper-server on 127.0.0.1:8178), which is then found automatically. Note this is separate from your model's key: Anthropic has no speech-to-text.".into()));
+                return Err(Error::Config("no speech-to-text set up. Type your task instead, or pick one: add an OpenAI key (set $OPENAI_API_KEY, or paste it in Settings > Voice), use Gemini (voice.stt = \"gemini\" with $GEMINI_API_KEY), install a built-in model (Settings > Voice, or `veilrig speech-model install`), or start a local Whisper server (for example whisper.cpp's whisper-server on 127.0.0.1:8178), which is then found automatically. This is separate from your model's key: Anthropic has no speech-to-text.".into()));
             }
             Ok(Arc::new(OpenAiStt::new(
                 cfg.base_url(),
