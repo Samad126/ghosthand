@@ -54,6 +54,8 @@ Plain archives (`.zip`, `.tar.gz`) and `SHA256SUMS` are attached too.
 * *Windows*: SmartScreen may say "unknown publisher"; choose *More info > Run anyway*. Windows cannot let a program control a window that runs as administrator unless Veilrig runs as administrator too.
 * *macOS*: open the app with right-click > *Open* the first time. Then grant, in **System Settings > Privacy & Security**: **Screen & System Audio Recording** (so it can see the screen), **Accessibility** (so it can click and type) and, for voice, **Microphone**. Veilrig says which one is missing. Without a Developer ID signature, macOS asks again after each update.
 
+**With Rust:** `cargo install veilrig` installs the command-line tool from crates.io (the desktop app is installer-only).
+
 ### How far each system is
 
 | | Linux (X11) | Windows | macOS |
@@ -476,7 +478,7 @@ kind = "heuristic"            # heuristic (offline rules) | provider (ask a smal
 | `veilrig-server` | REST + SSE + WebSocket API (`axum`), OpenAPI |
 | `veilrig-mcp` | MCP server (stdio + HTTP) |
 | `veilrig-sdk` | Typed Rust client |
-| `veilrig-cli` | The `veilrig` binary (including `up`, the single-instance lock and start-at-login) |
+| `veilrig` | The `veilrig` command-line crate and binary (including `up`, the single-instance lock and start-at-login) |
 | `veilrig-ui` | The desktop app (`veilrig-ui`) |
 
 Adding a platform means implementing the `Platform` trait; everything above it (safety, pacing, redaction, agent, APIs) is shared.
@@ -502,7 +504,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace      # X11 tests use a nested Xephyr server if installed (never your real desktop)
 # The built-in speech engine is a separate, opt-in build; its tests use fakes, except one that
 # uses a model you installed (VEILRIG_TEST_MODEL_DIR) and skips itself without one:
-cargo test -p veilrig-voice -p veilrig-cli --features veilrig-voice/local-stt
+cargo test -p veilrig-voice -p veilrig --features veilrig-voice/local-stt
 ```
 
 ## License

@@ -12,7 +12,7 @@ Rust library, REST/SSE/WebSocket, MCP and a CLI. Targets Linux (X11), Windows, m
 - `veilrig-overlay` — AI cursor, top bar, Stop button overlay.
 - `veilrig-voice` — mic, VAD, speech-to-text, spoken replies.
 - `veilrig-server` / `veilrig-mcp` / `veilrig-sdk` — API surfaces.
-- `veilrig-cli` (`veilrig` binary) and `veilrig-ui` (desktop app).
+- `veilrig` (the CLI crate, `crates/veilrig`) and `veilrig-ui` (desktop app).
 
 ## Commands
 

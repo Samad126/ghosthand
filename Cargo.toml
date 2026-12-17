@@ -10,8 +10,8 @@ repository = "https://github.com/Samad126/veilrig"
 rust-version = "1.89"
 
 [workspace.dependencies]
+veilrig = { path = "crates/veilrig", version = "0.2.0" }
 veilrig-agent = { path = "crates/veilrig-agent", version = "0.2.0" }
-veilrig-cli = { path = "crates/veilrig-cli", version = "0.2.0" }
 veilrig-core = { path = "crates/veilrig-core", version = "0.2.0" }
 veilrig-mcp = { path = "crates/veilrig-mcp", version = "0.2.0" }
 veilrig-models = { path = "crates/veilrig-models", version = "0.2.0" }
