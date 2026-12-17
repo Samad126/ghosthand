@@ -4,6 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Samad126/ghosthand)](https://github.com/Samad126/ghosthand/releases/latest)
 
+![Ghosthand: an open-source, 100% Rust computer-use agent](docs/social-preview.png)
+
 **An open-source, 100 % Rust alternative to OpenAI's Skydive** — a fast, interruptible computer-use agent
 that looks at your screen, listens (or reads), and clicks, types and scrolls for you. Every capability is
 also an API: Rust library, REST, Server-Sent Events, WebSocket, MCP, and a CLI.
