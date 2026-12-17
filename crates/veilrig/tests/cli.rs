@@ -545,10 +545,11 @@ fn real_binary_against_nested_x_server() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(text.contains("✓ all done"), "{text}");
-    let out = on(&["act", "cursor"]);
+    // The click went to x=10, but the person's pointer is put back where they had it.
+    let (x, y) = cursor(&on(&["act", "cursor"]));
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("\"x\": 10"),
-        "agent's click should have moved the pointer"
+        near(x, 123) && near(y, 234),
+        "pointer should be restored after the click, found {x},{y}"
     );
 
     // Dry-run mode on a real display: the plan is reported and the real pointer stays put.

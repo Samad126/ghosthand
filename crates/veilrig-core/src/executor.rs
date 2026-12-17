@@ -51,6 +51,7 @@ pub struct Executor {
     speed: SpeedProfile,
     mode: InputMode,
     mouse_speed: f32,
+    restore_pointer: bool,
     stop: Arc<AtomicBool>,
     click_times: Mutex<VecDeque<Instant>>,
     /// The controls last listed for the model; `press_control n` refers to this list.
@@ -71,6 +72,7 @@ impl Executor {
             speed: SpeedProfile::Default,
             mode: InputMode::Drive,
             mouse_speed: 1.0,
+            restore_pointer: false,
             stop: Arc::new(AtomicBool::new(false)),
             click_times: Mutex::new(VecDeque::new()),
             controls: Mutex::new(vec![]),
@@ -81,6 +83,27 @@ impl Executor {
         self.speed = speed;
         self.mouse_speed = mouse_speed;
         self
+    }
+
+    /// Return the real pointer to where it was after clicks and scrolls.
+    pub fn with_restore_pointer(mut self, on: bool) -> Self {
+        self.restore_pointer = on;
+        self
+    }
+
+    /// The pointer position to go back to after an action (`None` when restoring is off).
+    fn pointer_to_restore(&self) -> Option<Point> {
+        if self.restore_pointer {
+            self.platform.cursor_position().ok()
+        } else {
+            None
+        }
+    }
+
+    fn restore(&self, p: Option<Point>) {
+        if let Some(p) = p {
+            let _ = self.platform.mouse_move(p);
+        }
     }
 
     /// How much this executor may do (see [`InputMode`]).
@@ -431,16 +454,20 @@ impl Executor {
                 count,
             } => {
                 let at = Point::new(*x, *y);
+                let back = self.pointer_to_restore();
                 self.show_cursor(at);
                 self.move_smooth(at)?;
-                for i in 0..(*count).clamp(1, 3) {
+                let res: Result<()> = (0..(*count).clamp(1, 3)).try_for_each(|i| {
                     if i > 0 {
                         self.sleep(Duration::from_millis(40))?;
                     }
                     self.platform.mouse_button(*button, true)?;
                     self.platform.mouse_button(*button, false)?;
                     let _ = self.overlay.draw(OverlayItem::Click { at });
-                }
+                    Ok(())
+                });
+                self.restore(back);
+                res?;
                 Ok(ActionOutcome::ok())
             }
             Action::Drag {
@@ -461,9 +488,12 @@ impl Executor {
                 Ok(ActionOutcome::ok())
             }
             Action::Scroll { x, y, dx, dy } => {
+                let back = self.pointer_to_restore();
                 self.show_cursor(Point::new(*x, *y));
                 self.move_smooth(Point::new(*x, *y))?;
-                self.platform.scroll(*dx, *dy)?;
+                let res = self.platform.scroll(*dx, *dy);
+                self.restore(back);
+                res?;
                 Ok(ActionOutcome::ok())
             }
             Action::Type { text } => {

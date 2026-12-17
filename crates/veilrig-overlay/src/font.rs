@@ -11,6 +11,12 @@ static FONT: OnceLock<Option<FontArc>> = OnceLock::new();
 static BOLD: OnceLock<Option<FontArc>> = OnceLock::new();
 
 const BOLD_CANDIDATES: &[&str] = &[
+    // Windows (relative to the Windows directory) and macOS.
+    "Fonts/segoeuib.ttf",
+    "Fonts/arialbd.ttf",
+    "Fonts/tahomabd.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "/Library/Fonts/Arial Bold.ttf",
     "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
     "/usr/share/fonts/noto/NotoSans-Bold.ttf",
@@ -22,18 +28,42 @@ const BOLD_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 ];
 
+/// Where a candidate lives: a path starting with `Fonts/` is under the Windows directory
+/// (`%WINDIR%`, `C:\\Windows` if unset); anything else is used as given.
+fn resolve(candidate: &str, windir: Option<&str>) -> Option<std::path::PathBuf> {
+    let Some(rest) = candidate.strip_prefix("Fonts/") else {
+        return Some(candidate.into());
+    };
+    let base = match windir {
+        Some(d) => d,
+        None if cfg!(windows) => "C:\\Windows",
+        None => return None,
+    };
+    Some(std::path::Path::new(base).join("Fonts").join(rest))
+}
+
+fn load_first(candidates: &[&str]) -> Option<FontArc> {
+    let windir = std::env::var("WINDIR").ok();
+    candidates
+        .iter()
+        .filter_map(|c| resolve(c, windir.as_deref()))
+        .find_map(|p| std::fs::read(p).ok())
+        .and_then(|b| FontArc::try_from_vec(b).ok())
+}
+
 /// The bold face if one is installed; otherwise bold is faked by drawing the regular face twice.
 fn bold_font() -> Option<&'static FontArc> {
-    BOLD.get_or_init(|| {
-        BOLD_CANDIDATES
-            .iter()
-            .find_map(|p| std::fs::read(p).ok())
-            .and_then(|b| FontArc::try_from_vec(b).ok())
-    })
-    .as_ref()
+    BOLD.get_or_init(|| load_first(BOLD_CANDIDATES)).as_ref()
 }
 
 const CANDIDATES: &[&str] = &[
+    // Windows (relative to the Windows directory) and macOS. These cover Latin Extended
+    // (Azerbaijani, Turkish, ...), Cyrillic and Greek, which the bitmap fallback does not.
+    "Fonts/segoeui.ttf",
+    "Fonts/arial.ttf",
+    "Fonts/tahoma.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
     "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
     "/usr/share/fonts/truetype/inter/InterVariable.ttf",
     "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
@@ -47,13 +77,7 @@ const CANDIDATES: &[&str] = &[
 ];
 
 fn font() -> Option<&'static FontArc> {
-    FONT.get_or_init(|| {
-        CANDIDATES
-            .iter()
-            .find_map(|p| std::fs::read(p).ok())
-            .and_then(|b| FontArc::try_from_vec(b).ok())
-    })
-    .as_ref()
+    FONT.get_or_init(|| load_first(CANDIDATES)).as_ref()
 }
 
 /// Width of `text` at pixel size `size`.
@@ -173,6 +197,18 @@ fn draw_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_windows_font_paths() {
+        let p = resolve("Fonts/segoeui.ttf", Some("D:\\Win")).unwrap();
+        assert!(p.ends_with("segoeui.ttf") && p.starts_with("D:\\Win"));
+        assert_eq!(
+            resolve("/usr/share/x.ttf", None).unwrap(),
+            std::path::PathBuf::from("/usr/share/x.ttf")
+        );
+        #[cfg(not(windows))]
+        assert!(resolve("Fonts/segoeui.ttf", None).is_none());
+    }
 
     #[test]
     fn fit_shortens_with_ellipsis() {

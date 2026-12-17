@@ -206,6 +206,9 @@ pub struct AgentConfig {
     pub speed: SpeedProfile,
     /// Multiplier on mouse travel speed (2.0 = twice as fast, 0 = teleport).
     pub mouse_speed: f32,
+    /// After a click or scroll, put the real pointer back where the person had it, so their own
+    /// mouse is not left wherever the agent last acted. The AI cursor overlay still shows the target.
+    pub restore_pointer: bool,
     pub max_steps: u32,
     /// Samples per second while the screen sampler is awake (see `sampler`).
     pub fps: f32,
@@ -251,6 +254,7 @@ impl Default for AgentConfig {
         Self {
             speed: SpeedProfile::Default,
             mouse_speed: 1.0,
+            restore_pointer: true,
             max_steps: 60,
             fps: 1.0,
             sampler: false,

@@ -126,12 +126,15 @@ fn client() -> Result<reqwest::Client> {
         .map_err(Error::platform)
 }
 
-/// Is there a newer release with an installer for this system? `base` is the API root (tests
-/// point it at a local server); `None` uses GitHub.
+/// Is there a newer release with an installer for this system? `base` is the host that serves
+/// both the API and the release pages (tests point it at a local server); `None` uses GitHub.
 pub async fn check_at(base: Option<&str>, product: Product) -> Result<Option<Available>> {
-    let base = base.unwrap_or("https://api.github.com");
+    let (api, web) = match base {
+        Some(b) => (b, b),
+        None => ("https://api.github.com", "https://github.com"),
+    };
     let resp = client()?
-        .get(format!("{base}/repos/{REPO}/releases/latest"))
+        .get(format!("{api}/repos/{REPO}/releases/latest"))
         .header("accept", "application/vnd.github+json")
         .send()
         .await
@@ -140,6 +143,12 @@ pub async fn check_at(base: Option<&str>, product: Product) -> Result<Option<Ava
     // which just means there is nothing newer.
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
+    }
+    // Unauthenticated API calls are limited to 60 an hour per IP address (shared by everyone
+    // behind the same router), and the answer is 403 or 429. The release page is not limited.
+    if is_rate_limited(resp.status()) {
+        tracing::info!("GitHub API rate limit reached; reading the release page instead");
+        return check_via_web(web, product).await;
     }
     let rel: ApiRelease = resp
         .error_for_status()
@@ -151,13 +160,7 @@ pub async fn check_at(base: Option<&str>, product: Product) -> Result<Option<Ava
     if !is_newer(current_version(), &version) {
         return Ok(None);
     }
-    let want = asset_name(
-        product,
-        &version,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    )
-    .ok_or_else(|| Error::Unsupported("no installer exists for this system".into()))?;
+    let want = wanted_asset(product, &version)?;
     let find = |n: &str| {
         rel.assets.iter().find(|a| a.name == n).map(|a| Asset {
             name: a.name.clone(),
@@ -170,6 +173,67 @@ pub async fn check_at(base: Option<&str>, product: Product) -> Result<Option<Ava
         version,
         asset,
         sums: find("SHA256SUMS"),
+    }))
+}
+
+fn is_rate_limited(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+}
+
+fn wanted_asset(product: Product, version: &str) -> Result<String> {
+    asset_name(
+        product,
+        version,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .ok_or_else(|| Error::Unsupported("no installer exists for this system".into()))
+}
+
+/// The tag in a `.../releases/tag/<tag>` redirect target.
+fn tag_from_location(location: &str) -> Option<&str> {
+    let tag = location.split("/releases/tag/").nth(1)?;
+    let tag = tag.split(['?', '#']).next()?.trim_end_matches('/');
+    (!tag.is_empty() && !tag.contains('/')).then_some(tag)
+}
+
+/// The same check without the API: `/releases/latest` on the website redirects to the newest
+/// release's tag page, and the installers sit at predictable download addresses.
+async fn check_via_web(web: &str, product: Product) -> Result<Option<Available>> {
+    let c = reqwest::Client::builder()
+        .user_agent("veilrig-updater")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(Error::platform)?;
+    let resp = c
+        .get(format!("{web}/{REPO}/releases/latest"))
+        .send()
+        .await
+        .map_err(|e| Error::platform(format!("cannot reach GitHub: {e}")))?;
+    let tag = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(tag_from_location)
+        .map(str::to_string);
+    let Some(tag) = tag else {
+        return Err(Error::platform(
+            "GitHub's request limit was reached and the release page gave no answer; try again in an hour",
+        ));
+    };
+    let version = tag.trim_start_matches('v').to_string();
+    if !is_newer(current_version(), &version) {
+        return Ok(None);
+    }
+    let file = |name: String| Asset {
+        url: format!("{web}/{REPO}/releases/download/{tag}/{name}"),
+        name,
+    };
+    Ok(Some(Available {
+        asset: file(wanted_asset(product, &version)?),
+        sums: Some(file("SHA256SUMS".into())),
+        version,
     }))
 }
 
@@ -432,6 +496,58 @@ mod tests {
         assert!(safe_path(Path::new("/tmp/veilrig-update-1/x.pkg")).is_some());
         assert!(safe_path(Path::new("/tmp/a b/x.pkg")).is_none());
         assert!(safe_path(Path::new("/tmp/a\"; rm -rf /; \"/x.pkg")).is_none());
+    }
+
+    #[test]
+    fn reads_the_tag_from_a_release_redirect() {
+        assert_eq!(
+            tag_from_location("https://github.com/Samad126/veilrig/releases/tag/v0.3.0"),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            tag_from_location("/Samad126/veilrig/releases/tag/v1?x=1"),
+            Some("v1")
+        );
+        assert_eq!(tag_from_location("https://github.com/login"), None);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_falls_back_to_the_release_page() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPO}/releases/latest")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/{REPO}/releases/latest")))
+            .respond_with(ResponseTemplate::new(302).insert_header(
+                "location",
+                format!("{}/{REPO}/releases/tag/v99.0.0", server.uri()).as_str(),
+            ))
+            .mount(&server)
+            .await;
+        let a = check_at(Some(&server.uri()), Product::Cli).await;
+        match asset_name(
+            Product::Cli,
+            "99.0.0",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        ) {
+            Some(name) => {
+                let a = a.unwrap().unwrap();
+                assert_eq!(a.version, "99.0.0");
+                assert!(
+                    a.asset
+                        .url
+                        .ends_with(&format!("/releases/download/v99.0.0/{name}"))
+                );
+                assert!(a.sums.is_some());
+            }
+            None => assert!(a.is_err()),
+        }
     }
 
     use wiremock::matchers::{method, path};
