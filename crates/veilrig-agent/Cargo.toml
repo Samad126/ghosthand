@@ -4,6 +4,7 @@ description = "Real-time agent loop for Veilrig"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true

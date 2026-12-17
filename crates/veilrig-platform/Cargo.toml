@@ -4,6 +4,7 @@ description = "OS backends for Veilrig (X11 today; macOS/Windows planned)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 default = []

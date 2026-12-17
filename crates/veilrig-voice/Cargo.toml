@@ -4,6 +4,7 @@ description = "Voice input for Veilrig: microphone capture, voice-activity detec
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [features]
 # The built-in speech engine (sherpa-onnx). Off by default: it downloads a prebuilt ONNX Runtime
