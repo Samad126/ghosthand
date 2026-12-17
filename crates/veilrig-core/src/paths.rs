@@ -94,49 +94,9 @@ pub fn runtime_dir() -> PathBuf {
     std::env::temp_dir().join(format!("{APP}-{user}"))
 }
 
-/// The project was called "ghosthand" before 0.2; its folders are moved to the new name once.
-const LEGACY_APPS: [&str; 2] = ["ghosthand", "ghostwright"];
-
-/// Rename `<base>/<old>` to `<base>/<new>` unless `<new>` already exists. Returns whether it moved.
-fn migrate_in(base: &std::path::Path, old: &str, new: &str) -> bool {
-    let (from, to) = (base.join(old), base.join(new));
-    from.is_dir() && !to.exists() && std::fs::rename(&from, &to).is_ok()
-}
-
-/// Move settings, models and run history from the old `ghosthand` folders to `veilrig`,
-/// so an update from 0.1.x keeps them. Safe to call on every start; does nothing when there is
-/// nothing to move or the new folder already exists.
-pub fn migrate_legacy_dirs() {
-    for kind in [Kind::Config, Kind::Data, Kind::State] {
-        if let Some(b) = base(kind) {
-            for old in LEGACY_APPS {
-                if migrate_in(&b, old, APP) {
-                    break;
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legacy_folder_moves_once_and_never_overwrites() {
-        let t = std::env::temp_dir().join(format!("gw-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
-        std::fs::create_dir_all(t.join("ghosthand")).unwrap();
-        std::fs::write(t.join("ghosthand/config.toml"), "x").unwrap();
-        assert!(migrate_in(&t, "ghosthand", "veilrig"));
-        assert!(t.join("veilrig/config.toml").is_file());
-        assert!(!t.join("ghosthand").exists());
-        // the new folder exists now, so a recreated old one is left alone
-        std::fs::create_dir_all(t.join("ghosthand")).unwrap();
-        assert!(!migrate_in(&t, "ghosthand", "veilrig"));
-        assert!(t.join("ghosthand").exists());
-        let _ = std::fs::remove_dir_all(&t);
-    }
 
     #[test]
     fn config_file_ends_with_the_app_dir() {
