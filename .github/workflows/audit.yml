@@ -1,0 +1,21 @@
+name: audit
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, Cargo.toml, "crates/*/Cargo.toml"]
+  pull_request:
+    paths: [Cargo.lock, Cargo.toml, "crates/*/Cargo.toml"]
+  schedule:
+    - cron: "0 6 * * 3"   # weekly: new advisories appear without any code change
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
