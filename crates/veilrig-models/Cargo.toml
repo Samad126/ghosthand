@@ -4,6 +4,7 @@ description = "Model providers for Veilrig: Anthropic, OpenAI-compatible, Gemini
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true

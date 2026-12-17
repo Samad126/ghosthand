@@ -4,6 +4,7 @@ description = "Native click-through screen overlay (annotations, status, Stop bu
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true

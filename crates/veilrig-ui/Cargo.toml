@@ -4,6 +4,7 @@ description = "Native desktop UI for Veilrig (egui, pure Rust)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false   # ships as a desktop installer; it embeds files from packaging/
 
 [[bin]]

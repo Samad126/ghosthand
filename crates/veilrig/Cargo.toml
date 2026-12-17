@@ -4,6 +4,9 @@ description = "The `veilrig` command-line tool: run tasks, serve the API, MCP se
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords = ["agent", "computer-use", "automation", "voice", "mcp"]
+categories = ["command-line-utilities"]
 
 [lib]
 name = "veilrig_cli"   # code and the desktop app use `veilrig_cli::…`
