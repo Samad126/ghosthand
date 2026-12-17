@@ -270,6 +270,7 @@ fn init_logging(verbose: u8) {
 }
 
 fn main() -> ExitCode {
+    ghostwright_core::paths::migrate_legacy_dirs();
     // On macOS the overlay needs the main thread for AppKit, so the program runs on a worker
     // thread there (only when the experimental overlay is switched on; see the overlay crate).
     #[cfg(target_os = "macos")]
