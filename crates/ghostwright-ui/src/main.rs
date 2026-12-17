@@ -26,6 +26,7 @@ fn app_icon() -> Option<eframe::egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    ghostwright_core::paths::migrate_legacy_dirs();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
