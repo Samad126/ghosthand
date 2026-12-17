@@ -5139,23 +5139,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
-name = "veilrig-agent"
-version = "0.2.0"
-dependencies = [
- "async-trait",
- "futures",
- "image",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
- "veilrig-core",
- "veilrig-models",
-]
-
-[[package]]
-name = "veilrig-cli"
+name = "veilrig"
 version = "0.2.0"
 dependencies = [
  "anyhow",
@@ -5184,6 +5168,22 @@ dependencies = [
  "veilrig-voice",
  "windows 0.101.0",
  "wiremock",
+]
+
+[[package]]
+name = "veilrig-agent"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "image",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "veilrig-core",
+ "veilrig-models",
 ]
 
 [[package]]
@@ -5326,8 +5326,8 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "veilrig",
  "veilrig-agent",
- "veilrig-cli",
  "veilrig-core",
  "veilrig-models",
  "veilrig-overlay",

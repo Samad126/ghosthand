@@ -34,4 +34,4 @@ jobs:
       # Crates whose tests need no desktop session: everything.
       - run: cargo test -p veilrig-core -p veilrig-agent -p veilrig-models -p veilrig-server -p veilrig-mcp
       # The others: only their unit tests (their end-to-end tests drive an X server).
-      - run: cargo test --lib -p veilrig-platform -p veilrig-overlay -p veilrig-voice -p veilrig-cli
+      - run: cargo test --lib -p veilrig-platform -p veilrig-overlay -p veilrig-voice -p veilrig
