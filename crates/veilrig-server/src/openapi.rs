@@ -345,6 +345,7 @@ pub fn spec() -> Value {
                     "task": {"type": "string"},
                     "speed": {"type": "string", "enum": ["careful", "default", "fastest"]},
                     "mouse_speed": {"type": "number"},
+                    "background_click": {"type": "boolean", "description": "Click through the window under the target without moving the real pointer, when possible"},
                     "max_steps": {"type": "integer"},
                     "mode": {"type": "string", "enum": ["drive", "dry_run", "guide", "background"]},
                     "emit_frames": {"type": "boolean"},

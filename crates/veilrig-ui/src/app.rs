@@ -801,6 +801,12 @@ impl App {
                 field(ui, "Mouse speed", Some("0 jumps instantly"), |ui| {
                     ui.add(egui::Slider::new(&mut self.cfg.agent.mouse_speed, 0.0..=4.0).step_by(0.25));
                 });
+                field(ui, "Keep my pointer", Some("Put the real pointer back after a click"), |ui| {
+                    ui.checkbox(&mut self.cfg.agent.restore_pointer, "");
+                });
+                field(ui, "Click without moving it", Some("Experimental: click through the window under the target"), |ui| {
+                    ui.checkbox(&mut self.cfg.agent.background_click, "");
+                });
                 field(ui, "Step limit", Some("Model turns per task"), |ui| {
                     ui.add(egui::DragValue::new(&mut self.cfg.agent.max_steps).range(1..=500));
                 });

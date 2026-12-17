@@ -1002,6 +1002,8 @@ fn direct_executor(common: &CommonOpts, yes: bool) -> Result<Executor> {
     )
     .with_speed(cfg.agent.speed, cfg.agent.mouse_speed)
     .with_mode(cfg.agent.mode)
+    .with_restore_pointer(cfg.agent.restore_pointer)
+    .with_background_click(cfg.agent.background_click)
     .with_confirmer(confirmer(yes)))
 }
 

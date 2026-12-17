@@ -209,6 +209,10 @@ pub struct AgentConfig {
     /// After a click or scroll, put the real pointer back where the person had it, so their own
     /// mouse is not left wherever the agent last acted. The AI cursor overlay still shows the target.
     pub restore_pointer: bool,
+    /// Click by handing the click to the window under the target, without moving the real pointer
+    /// or taking focus, when the system and the window allow it; otherwise a normal click is
+    /// used. Off by default until it has been checked on every platform.
+    pub background_click: bool,
     pub max_steps: u32,
     /// Samples per second while the screen sampler is awake (see `sampler`).
     pub fps: f32,
@@ -255,6 +259,7 @@ impl Default for AgentConfig {
             speed: SpeedProfile::Default,
             mouse_speed: 1.0,
             restore_pointer: true,
+            background_click: false,
             max_steps: 60,
             fps: 1.0,
             sampler: false,

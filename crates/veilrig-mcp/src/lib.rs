@@ -78,7 +78,9 @@ impl McpServer {
             SafetyPolicy::new(cfg.safety.clone()),
         )
         .with_speed(cfg.agent.speed, cfg.agent.mouse_speed)
-        .with_mode(cfg.agent.mode);
+        .with_mode(cfg.agent.mode)
+        .with_restore_pointer(cfg.agent.restore_pointer)
+        .with_background_click(cfg.agent.background_click);
         Arc::new(Self {
             max_image_side: cfg.agent.max_image_side,
             executor: Arc::new(executor),

@@ -4,6 +4,7 @@
 pub mod a11y;
 #[cfg(target_os = "linux")]
 pub mod apps;
+pub mod bgclick;
 pub mod keys;
 pub mod keysource;
 #[cfg(target_os = "macos")]

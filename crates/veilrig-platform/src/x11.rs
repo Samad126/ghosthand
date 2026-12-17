@@ -14,7 +14,7 @@ use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent,
-    ConnectionExt as _, EventMask, ImageFormat, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    ConnectionExt as _, EventMask, ImageFormat, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask,
     MOTION_NOTIFY_EVENT, MapState,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -525,6 +525,79 @@ impl Platform for X11Platform {
             0,
             0,
         )
+    }
+
+    fn background_click(&self, at: Point, button: MouseButton, count: u32) -> Result<bool> {
+        let (rx, ry) = (
+            at.x.clamp(0, self.width as i32 - 1) as i16,
+            at.y.clamp(0, self.height as i32 - 1) as i16,
+        );
+        // The deepest window under the point.
+        let mut target = self.root;
+        loop {
+            let r = self
+                .conn
+                .translate_coordinates(self.root, target, rx, ry)
+                .map_err(xerr)?
+                .reply()
+                .map_err(xerr)?;
+            if r.child == x11rb::NONE {
+                break;
+            }
+            target = r.child;
+        }
+        if target == self.root {
+            return Ok(false); // the bare desktop: nothing to click
+        }
+        let local = self
+            .conn
+            .translate_coordinates(self.root, target, rx, ry)
+            .map_err(xerr)?
+            .reply()
+            .map_err(xerr)?;
+        let (detail, held) = (
+            button_detail(button),
+            match button {
+                MouseButton::Left => KeyButMask::BUTTON1,
+                MouseButton::Middle => KeyButMask::BUTTON2,
+                MouseButton::Right => KeyButMask::BUTTON3,
+            },
+        );
+        let event = |down: bool| xproto::ButtonPressEvent {
+            response_type: if down {
+                BUTTON_PRESS_EVENT
+            } else {
+                BUTTON_RELEASE_EVENT
+            },
+            detail,
+            sequence: 0,
+            time: x11rb::CURRENT_TIME,
+            root: self.root,
+            event: target,
+            child: x11rb::NONE,
+            root_x: rx,
+            root_y: ry,
+            event_x: local.dst_x,
+            event_y: local.dst_y,
+            // A release reports the button as still held, as the server does.
+            state: if down { KeyButMask::default() } else { held },
+            same_screen: true,
+        };
+        for i in 0..count.clamp(1, 3) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            for (down, mask) in [
+                (true, EventMask::BUTTON_PRESS),
+                (false, EventMask::BUTTON_RELEASE),
+            ] {
+                self.conn
+                    .send_event(true, target, mask, event(down))
+                    .map_err(xerr)?;
+            }
+        }
+        self.conn.flush().map_err(xerr)?;
+        Ok(true)
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {

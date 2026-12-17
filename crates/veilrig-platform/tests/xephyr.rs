@@ -461,3 +461,41 @@ fn window_operations_without_an_active_window_say_so() {
     assert!(e.contains("no active window"), "{e}");
     assert!(wm.nothing_pending(), "nothing was sent");
 }
+
+#[test]
+fn a_background_click_reaches_the_window_under_the_point_and_leaves_the_pointer_alone() {
+    let Some(server) = start(73) else {
+        eprintln!("Xephyr not available; skipping");
+        return;
+    };
+    let p = X11Platform::connect_display(Some(&server.display)).unwrap();
+    let (c, win) = sink(&server.display);
+
+    // The person's pointer is somewhere else entirely.
+    p.mouse_move(Point::new(500, 400)).unwrap();
+    drain(&c);
+
+    assert!(
+        p.background_click(Point::new(120, 90), MouseButton::Left, 2)
+            .unwrap()
+    );
+    let events = drain(&c);
+    let presses: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ButtonPress(b) if b.event == win => Some((b.detail, b.event_x, b.event_y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(presses, vec![(1, 120, 90), (1, 120, 90)], "{events:?}");
+    let releases = events
+        .iter()
+        .filter(|e| matches!(e, Event::ButtonRelease(b) if b.event == win))
+        .count();
+    assert_eq!(releases, 2);
+    assert_eq!(
+        p.cursor_position().unwrap(),
+        Point::new(500, 400),
+        "the real pointer must not move"
+    );
+}
