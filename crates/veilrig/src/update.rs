@@ -89,6 +89,14 @@ pub fn asset_name(product: Product, version: &str, os: &str, arch: &str) -> Opti
     Some(format!("{base}-{version}-{tail}"))
 }
 
+/// Lower-case hex SHA-256 of `data`.
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The hash for `name` in a `sha256sum`-style listing (`<hex>  <file>` per line).
 pub fn parse_sums(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|l| {
@@ -198,7 +206,7 @@ pub async fn download(a: &Available) -> Result<PathBuf> {
         .bytes()
         .await
         .map_err(|e| Error::platform(format!("download failed: {e}")))?;
-    let got = format!("{:x}", Sha256::digest(&bytes));
+    let got = sha256_hex(&bytes);
     if got != want {
         return Err(Error::platform(format!(
             "the downloaded file does not match its checksum (expected {want}, got {got}); nothing was installed"
@@ -472,7 +480,7 @@ mod tests {
     async fn a_newer_release_is_found_downloaded_and_verified() {
         let server = MockServer::start().await;
         let payload = b"installer bytes";
-        let hash = format!("{:x}", Sha256::digest(payload));
+        let hash = sha256_hex(payload);
         if release(&server, "v99.0.0", payload, &hash).await.is_none() {
             return; // no installer exists for this system
         }
