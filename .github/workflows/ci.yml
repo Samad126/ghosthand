@@ -32,6 +32,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Crates whose tests need no desktop session: everything.
-      - run: cargo test -p ghosthand-core -p ghosthand-agent -p ghosthand-models -p ghosthand-server -p ghosthand-mcp
+      - run: cargo test -p ghostwright-core -p ghostwright-agent -p ghostwright-models -p ghostwright-server -p ghostwright-mcp
       # The others: only their unit tests (their end-to-end tests drive an X server).
-      - run: cargo test --lib -p ghosthand-platform -p ghosthand-overlay -p ghosthand-voice -p ghosthand-cli
+      - run: cargo test --lib -p ghostwright-platform -p ghostwright-overlay -p ghostwright-voice -p ghostwright-cli

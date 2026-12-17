@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds Ghosthand.app and a .dmg around it.
+# Builds Ghostwright.app and a .dmg around it.
 #
-#   build-app.sh <version> <path to the (universal) ghosthand-ui binary> <output dir>
+#   build-app.sh <version> <path to the (universal) ghostwright-ui binary> <output dir>
 #
 # Signing: with SIGN_IDENTITY set (a "Developer ID Application: ..." identity already in the
 # keychain) the app is signed with the hardened runtime, ready for notarization. Without it the
@@ -10,16 +10,16 @@
 set -euo pipefail
 
 VERSION=${1:?version}
-BIN=${2:?path to ghosthand-ui}
+BIN=${2:?path to ghostwright-ui}
 OUT=${3:?output dir}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 
-APP="$OUT/Ghosthand.app"
+APP="$OUT/Ghostwright.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/ghosthand-ui"
-chmod +x "$APP/Contents/MacOS/ghosthand-ui"
+cp "$BIN" "$APP/Contents/MacOS/ghostwright-ui"
+chmod +x "$APP/Contents/MacOS/ghostwright-ui"
 sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist.in" > "$APP/Contents/Info.plist"
 
 # AppIcon.icns from the one 1024 px PNG.
@@ -39,15 +39,15 @@ else
 fi
 codesign --verify --verbose "$APP"
 
-DMG="$OUT/ghosthand-desktop-$VERSION-macos-universal.dmg"
+DMG="$OUT/ghostwright-desktop-$VERSION-macos-universal.dmg"
 STAGE="$(mktemp -d)"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -volname "Ghosthand" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+hdiutil create -volname "Ghostwright" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 if [ -n "${SIGN_IDENTITY:-}" ]; then
   codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 fi
 # The same app as a zip, which is what the in-app updater downloads.
-ditto -c -k --keepParent "$APP" "$OUT/ghosthand-desktop-$VERSION-macos-universal.app.zip"
+ditto -c -k --keepParent "$APP" "$OUT/ghostwright-desktop-$VERSION-macos-universal.app.zip"
 echo "$DMG"

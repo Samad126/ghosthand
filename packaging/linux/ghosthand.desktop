@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Ghosthand
-Comment=Computer-use agent that sees your screen and clicks, types and scrolls for you
-Exec=ghosthand-ui
-Icon=ghosthand
-Terminal=false
-Categories=Utility;
-StartupWMClass=ghosthand

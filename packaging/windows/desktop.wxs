@@ -1,30 +1,30 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Ghosthand Desktop for Windows: installs ghosthand-ui.exe and a Start-menu shortcut.
+  Ghostwright Desktop for Windows: installs ghostwright-ui.exe and a Start-menu shortcut.
 
   Build (WiX 4+):
-    wix build -arch x64 -d Version=0.1.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o ghosthand-desktop.msi
+    wix build -arch x64 -d Version=0.1.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o ghostwright-desktop.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Ghosthand Desktop" Manufacturer="Ghosthand" Version="$(Version)"
+  <Package Name="Ghostwright Desktop" Manufacturer="Ghostwright" Version="$(Version)"
            UpgradeCode="9E2B1848-EEBE-486D-BDB0-397EDA5A933E" Scope="perMachine" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Ghosthand Desktop is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Ghostwright Desktop is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="AppIcon" SourceFile="$(IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Ghosthand Desktop">
+      <Directory Id="INSTALLFOLDER" Name="Ghostwright Desktop">
         <Component Id="DesktopExe" Bitness="always64">
-          <File Id="GhosthandUiExe" Source="$(SourceDir)\ghosthand-ui.exe" KeyPath="yes">
-            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Ghosthand"
+          <File Id="GhostwrightUiExe" Source="$(SourceDir)\ghostwright-ui.exe" KeyPath="yes">
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Ghostwright"
                       WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" Advertise="yes" />
           </File>
         </Component>
       </Directory>
     </StandardDirectory>
 
-    <Feature Id="Main" Title="Ghosthand Desktop" Level="1">
+    <Feature Id="Main" Title="Ghostwright Desktop" Level="1">
       <ComponentRef Id="DesktopExe" />
     </Feature>
   </Package>

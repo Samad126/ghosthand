@@ -8,6 +8,6 @@ labels: bug
 **Steps to reproduce**
 
 **Environment**
-- Ghosthand version (`ghosthand --version`):
+- Ghostwright version (`ghostwright --version`):
 - OS and display server (X11/Windows/macOS):
 - Model provider:
