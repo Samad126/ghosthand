@@ -52,6 +52,7 @@ pub struct Executor {
     mode: InputMode,
     mouse_speed: f32,
     restore_pointer: bool,
+    background_click: bool,
     stop: Arc<AtomicBool>,
     click_times: Mutex<VecDeque<Instant>>,
     /// The controls last listed for the model; `press_control n` refers to this list.
@@ -73,6 +74,7 @@ impl Executor {
             mode: InputMode::Drive,
             mouse_speed: 1.0,
             restore_pointer: false,
+            background_click: false,
             stop: Arc::new(AtomicBool::new(false)),
             click_times: Mutex::new(VecDeque::new()),
             controls: Mutex::new(vec![]),
@@ -88,6 +90,12 @@ impl Executor {
     /// Return the real pointer to where it was after clicks and scrolls.
     pub fn with_restore_pointer(mut self, on: bool) -> Self {
         self.restore_pointer = on;
+        self
+    }
+
+    /// Try to click without touching the person's pointer (see `Platform::background_click`).
+    pub fn with_background_click(mut self, on: bool) -> Self {
+        self.background_click = on;
         self
     }
 
@@ -454,8 +462,17 @@ impl Executor {
                 count,
             } => {
                 let at = Point::new(*x, *y);
-                let back = self.pointer_to_restore();
                 self.show_cursor(at);
+                if self.background_click
+                    && matches!(
+                        self.platform.background_click(at, *button, *count),
+                        Ok(true)
+                    )
+                {
+                    let _ = self.overlay.draw(OverlayItem::Click { at });
+                    return Ok(ActionOutcome::ok());
+                }
+                let back = self.pointer_to_restore();
                 self.move_smooth(at)?;
                 let res: Result<()> = (0..(*count).clamp(1, 3)).try_for_each(|i| {
                     if i > 0 {

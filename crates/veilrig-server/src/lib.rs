@@ -85,7 +85,9 @@ impl AppState {
                 SafetyPolicy::new(cfg.safety.clone()),
             )
             .with_speed(cfg.agent.speed, cfg.agent.mouse_speed)
-            .with_mode(cfg.agent.mode);
+            .with_mode(cfg.agent.mode)
+            .with_restore_pointer(cfg.agent.restore_pointer)
+            .with_background_click(cfg.agent.background_click);
             Arc::new(if confirm {
                 e.with_confirmer(Arc::new(AutoConfirm))
             } else {
@@ -589,6 +591,7 @@ async fn create_session(
             emit_frames: req.emit_frames,
             speed: req.speed,
             mouse_speed: req.mouse_speed,
+            background_click: req.background_click,
             max_steps: req.max_steps,
             mode: req.mode,
             ..Default::default()

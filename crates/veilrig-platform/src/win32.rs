@@ -20,6 +20,7 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
@@ -42,11 +43,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    SetForegroundWindow, ShowWindow, WM_CLOSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -546,6 +549,58 @@ impl Platform for WindowsPlatform {
             (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
         };
         Self::send(&[Self::mouse_input(flags, 0, 0, 0)])
+    }
+
+    /// Post the click's mouse messages straight to the window under the point. Nothing moves the
+    /// pointer or changes the foreground window. Classic controls and most toolkits act on these;
+    /// windows that do not (UWP shells) are declined up front, and a window that ignores them
+    /// anyway shows up as "nothing changed" on the next screenshot.
+    fn background_click(&self, at: Point, button: MouseButton, count: u32) -> Result<bool> {
+        let (vx, vy, _, _) = virtual_screen();
+        let mut pt = windows::Win32::Foundation::POINT {
+            x: at.x + vx,
+            y: at.y + vy,
+        };
+        let hwnd = unsafe { WindowFromPoint(pt) };
+        if hwnd.0.is_null() {
+            return Ok(false);
+        }
+        // Never click our own overlay or app windows.
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == std::process::id() {
+            return Ok(false);
+        }
+        let mut class = [0u16; 128];
+        let n = unsafe { GetClassNameW(hwnd, &mut class) }.max(0) as usize;
+        if !crate::bgclick::class_takes_posted_clicks(&String::from_utf16_lossy(&class[..n])) {
+            return Ok(false);
+        }
+        if !unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
+            return Ok(false);
+        }
+        let lparam = LPARAM(crate::bgclick::mouse_lparam(pt.x, pt.y));
+        // (down, double-click, up, held-button flag in wParam: MK_LBUTTON / MK_RBUTTON / MK_MBUTTON)
+        let (down, dbl, up, held) = match button {
+            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, 0x0001),
+            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONDBLCLK, WM_RBUTTONUP, 0x0002),
+            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONDBLCLK, WM_MBUTTONUP, 0x0010),
+        };
+        let post = |msg: u32, w: usize| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(w), lparam) };
+        // A refusal here is almost always UIPI (the window runs as administrator): decline, so
+        // the caller can fall back to a normal click, which reports that properly.
+        if post(WM_MOUSEMOVE, 0).is_err() {
+            return Ok(false);
+        }
+        for i in 0..count.clamp(1, 3) {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            let first = if i == 0 { down } else { dbl };
+            post(first, held).map_err(werr)?;
+            post(up, 0).map_err(werr)?;
+        }
+        Ok(true)
     }
 
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {

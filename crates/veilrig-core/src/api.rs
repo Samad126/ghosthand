@@ -16,6 +16,10 @@ pub struct CreateSessionRequest {
     pub mouse_speed: Option<f32>,
     #[serde(default)]
     pub max_steps: Option<u32>,
+    /// Click through the window under the target without moving the real pointer, when possible
+    /// (default: `agent.background_click`).
+    #[serde(default)]
+    pub background_click: Option<bool>,
     /// drive | dry_run | guide | background (default: the server's configuration).
     #[serde(default)]
     pub mode: Option<crate::config::InputMode>,

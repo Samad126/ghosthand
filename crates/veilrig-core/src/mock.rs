@@ -11,6 +11,8 @@ use std::sync::Mutex;
 pub enum Call {
     Move(Point),
     Button(MouseButton, bool),
+    /// A click delivered to the window under the point without moving the pointer.
+    BackgroundClick(Point, MouseButton, u32),
     Scroll(i32, i32),
     Key(String, bool),
     Type(String),
@@ -42,6 +44,7 @@ struct State {
     generator: Option<FrameGen>,
     captures: usize,
     launch_fails: bool,
+    background_ok: bool,
     desktops: Option<DesktopInfo>,
     a11y: Option<Vec<crate::a11y::A11yNode>>,
 }
@@ -62,6 +65,7 @@ impl MockPlatform {
                 generator: None,
                 captures: 0,
                 launch_fails: false,
+                background_ok: false,
                 desktops: None,
                 a11y: None,
             }),
@@ -107,6 +111,11 @@ impl MockPlatform {
     /// no workspaces (like a backend that does not support them).
     pub fn set_desktops(&self, current: u32, count: u32) {
         self.state.lock().unwrap().desktops = Some(DesktopInfo { current, count });
+    }
+
+    /// Whether `background_click` succeeds (it declines by default, like most real windows).
+    pub fn set_background_click(&self, ok: bool) {
+        self.state.lock().unwrap().background_ok = ok;
     }
 
     pub fn set_launch_fails(&self, fails: bool) {
@@ -191,6 +200,13 @@ impl Platform for MockPlatform {
     fn mouse_button(&self, b: MouseButton, down: bool) -> Result<()> {
         self.rec(Call::Button(b, down));
         Ok(())
+    }
+    fn background_click(&self, at: Point, b: MouseButton, count: u32) -> Result<bool> {
+        if !self.state.lock().unwrap().background_ok {
+            return Ok(false);
+        }
+        self.rec(Call::BackgroundClick(at, b, count));
+        Ok(true)
     }
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {
         self.rec(Call::Scroll(dx, dy));
@@ -346,6 +362,48 @@ mod tests {
         .with_speed(SpeedProfile::Fastest, 0.0)
         .with_mode(mode);
         (e, rec)
+    }
+
+    #[test]
+    fn background_click_leaves_the_pointer_alone_and_falls_back_when_declined() {
+        use crate::config::InputMode;
+        let click = Action::Click {
+            x: 30,
+            y: 40,
+            button: MouseButton::Left,
+            count: 2,
+        };
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_background_click(true);
+        let (e, _) = exec_in(&m, InputMode::Drive);
+        let e = e.with_background_click(true);
+        e.execute(&click).unwrap();
+        assert_eq!(
+            m.calls(),
+            vec![Call::BackgroundClick(
+                Point::new(30, 40),
+                MouseButton::Left,
+                2
+            )]
+        );
+
+        // The window declines: a normal click is made instead.
+        let m = Arc::new(MockPlatform::new(100, 100));
+        let (e, _) = exec_in(&m, InputMode::Drive);
+        e.with_background_click(true).execute(&click).unwrap();
+        assert!(m.calls().contains(&Call::Move(Point::new(30, 40))));
+        assert!(m.calls().contains(&Call::Button(MouseButton::Left, true)));
+
+        // Switched off: never tried.
+        let m = Arc::new(MockPlatform::new(100, 100));
+        m.set_background_click(true);
+        let (e, _) = exec_in(&m, InputMode::Drive);
+        e.execute(&click).unwrap();
+        assert!(
+            !m.calls()
+                .iter()
+                .any(|c| matches!(c, Call::BackgroundClick(..)))
+        );
     }
 
     fn input_calls(m: &MockPlatform) -> Vec<Call> {

@@ -48,6 +48,7 @@ pub struct StartOptions {
     pub emit_frames: bool,
     pub speed: Option<SpeedProfile>,
     pub mouse_speed: Option<f32>,
+    pub background_click: Option<bool>,
     pub max_steps: Option<u32>,
     /// Never treat the task as an instant command. Used for requests that may still be
     /// incomplete, such as a partial transcript of someone who is still talking.
@@ -152,6 +153,10 @@ impl Agent {
         .with_speed(speed, mouse_speed)
         .with_mode(mode)
         .with_restore_pointer(self.config.agent.restore_pointer)
+        .with_background_click(
+            opts.background_click
+                .unwrap_or(self.config.agent.background_click),
+        )
         .with_confirmer(self.confirmer.clone())
         .with_stop_flag(stop.clone());
 

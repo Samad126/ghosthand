@@ -512,6 +512,57 @@ impl Platform for MacPlatform {
         Self::post(Some(ev))
     }
 
+    /// Post the click's mouse events to the application that owns the window under the point
+    /// (`CGEventPostToPid`). The system pointer does not move and the front application does not
+    /// change. Needs the same Accessibility permission as normal input. Applications that only
+    /// react to clicks while frontmost will ignore it; that shows up as "nothing changed" on the
+    /// next screenshot.
+    fn background_click(&self, at: Point, button: MouseButton, count: u32) -> Result<bool> {
+        Self::require_accessibility()?;
+        let windows: Vec<(i32, Rect)> = window_list()
+            .into_iter()
+            .map(|(_, pid, _, _, rect)| (pid, rect))
+            .collect();
+        let Some(pid) = crate::bgclick::owner_at(&windows, at, std::process::id() as i32) else {
+            return Ok(false);
+        };
+        let global = Self::to_global(at);
+        let (down, up, cg) = match button {
+            MouseButton::Left => (
+                CGEventType::LeftMouseDown,
+                CGEventType::LeftMouseUp,
+                CGMouseButton::Left,
+            ),
+            MouseButton::Right => (
+                CGEventType::RightMouseDown,
+                CGEventType::RightMouseUp,
+                CGMouseButton::Right,
+            ),
+            MouseButton::Middle => (
+                CGEventType::OtherMouseDown,
+                CGEventType::OtherMouseUp,
+                CGMouseButton::Center,
+            ),
+        };
+        for i in 0..count.clamp(1, 3) {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            for kind in [down, up] {
+                let ev = CGEvent::new_mouse_event(None, kind, global, cg)
+                    .ok_or_else(|| Error::platform("could not create a mouse event"))?;
+                // The click count is how macOS tells a double click from two single ones.
+                CGEvent::set_integer_value_field(
+                    Some(&ev),
+                    CGEventField::MouseEventClickState,
+                    i64::from(i + 1),
+                );
+                CGEvent::post_to_pid(pid, Some(&ev));
+            }
+        }
+        Ok(true)
+    }
+
     fn scroll(&self, dx: i32, dy: i32) -> Result<()> {
         Self::require_accessibility()?;
         // Positive dy scrolls down; Core Graphics counts positive as up (and positive horizontal

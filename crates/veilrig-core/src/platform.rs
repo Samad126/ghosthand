@@ -48,6 +48,13 @@ pub trait Platform: Send + Sync {
     fn cursor_position(&self) -> Result<Point>;
     fn mouse_move(&self, to: Point) -> Result<()>;
     fn mouse_button(&self, button: MouseButton, down: bool) -> Result<()>;
+    /// Click at `at` by handing the click to the window under that point, without moving the
+    /// person's pointer or taking focus from what they are doing. `Ok(true)` when it was
+    /// delivered; `Ok(false)` when this backend or this window cannot take it, in which case the
+    /// caller falls back to a normal click. Never leaves a button pressed.
+    fn background_click(&self, _at: Point, _button: MouseButton, _count: u32) -> Result<bool> {
+        Ok(false)
+    }
     /// Scroll by whole wheel notches; positive `dy` scrolls down, positive `dx` right.
     fn scroll(&self, dx: i32, dy: i32) -> Result<()>;
     /// Press or release one key, named by X keysym-style name (`Return`, `a`, `ctrl`, `F5`).
