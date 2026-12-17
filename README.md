@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Samad126/veilrig)](https://github.com/Samad126/veilrig/releases/latest)
 
-![Veilrig: an open-source, 100% Rust computer-use agent](docs/veilrig-banner.png)
+![Veilrig: the open-source, 100% Rust alternative to OpenAI Skydive](docs/veilrig-skydive-banner.png)
 
 ![Demo: the AI cursor glides to Save and ripples as it clicks, while the top bar says what Veilrig is doing](docs/demo.gif)
 
