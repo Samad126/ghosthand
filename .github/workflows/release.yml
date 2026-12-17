@@ -138,6 +138,15 @@ jobs:
           inst_id=$(security find-identity -v "$KEYCHAIN" | grep "Developer ID Installer" | head -1 | sed -E 's/.*"(.*)"/\1/' || true)
           echo "SIGN_IDENTITY=$app_id" >> "$GITHUB_ENV"
           echo "INSTALLER_IDENTITY=$inst_id" >> "$GITHUB_ENV"
+      # The compiled binaries are already in universal/; on a tag no build cache is saved, so the
+      # build directories (hundreds of MB of ONNX Runtime per architecture) can go before the
+      # disk image is made.
+      - name: Free disk space before the disk image
+        if: github.ref_type == 'tag'
+        run: |
+          df -h / | tail -1
+          rm -rf target/aarch64-apple-darwin target/x86_64-apple-darwin
+          df -h / | tail -1
       - name: Bundles
         run: |
           mkdir dist
