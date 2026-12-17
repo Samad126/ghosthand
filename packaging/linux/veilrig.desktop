@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Veilrig
+Comment=Computer-use agent that sees your screen and clicks, types and scrolls for you
+Exec=veilrig-ui
+Icon=veilrig
+Terminal=false
+Categories=Utility;
+StartupWMClass=veilrig

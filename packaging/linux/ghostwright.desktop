@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Ghostwright
-Comment=Computer-use agent that sees your screen and clicks, types and scrolls for you
-Exec=ghostwright-ui
-Icon=ghostwright
-Terminal=false
-Categories=Utility;
-StartupWMClass=ghostwright

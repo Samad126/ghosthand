@@ -6,11 +6,11 @@ members = ["crates/*"]
 version = "0.1.1"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/Samad126/ghostwright"
+repository = "https://github.com/Samad126/veilrig"
 rust-version = "1.89"
 
 [workspace.dependencies]
-ghostwright-core = { path = "crates/ghostwright-core", version = "0.1.1" }
+veilrig-core = { path = "crates/veilrig-core", version = "0.1.1" }
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"

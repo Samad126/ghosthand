@@ -1,0 +1,37 @@
+[package]
+name = "veilrig-voice"
+description = "Voice input for Veilrig: microphone capture, voice-activity detection, speech-to-text, spoken steering"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# The built-in speech engine (sherpa-onnx). Off by default: it downloads a prebuilt ONNX Runtime
+# (~170 MB, unverified by hash) while building and adds ~16 MB to the binary. Without it,
+# `stt = "local"` explains how to enable it and every other speech path works as before.
+local-stt = ["dep:sherpa-onnx"]
+
+[dependencies]
+veilrig-core.workspace = true
+veilrig-agent = { path = "../veilrig-agent" }
+async-trait.workspace = true
+base64.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+sherpa-onnx = { version = "2.0.4", optional = true }
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+veilrig-models = { path = "../veilrig-models" }
+wiremock = "0.6"
+tempfile = "3"
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cpal = "0.18.2"

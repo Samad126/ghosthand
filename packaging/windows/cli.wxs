@@ -1,30 +1,30 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Ghostwright CLI for Windows: puts ghostwright.exe in "C:\Program Files\Ghostwright CLI" and adds that
-  folder to the system PATH, so `ghostwright` works in any new terminal.
+  Veilrig CLI for Windows: puts veilrig.exe in "C:\Program Files\Veilrig CLI" and adds that
+  folder to the system PATH, so `veilrig` works in any new terminal.
 
   Build (WiX 4+):
-    wix build -arch x64 -d Version=0.1.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\cli.wxs -o ghostwright.msi
+    wix build -arch x64 -d Version=0.1.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\cli.wxs -o veilrig.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Ghostwright CLI" Manufacturer="Ghostwright" Version="$(Version)"
+  <Package Name="Veilrig CLI" Manufacturer="Veilrig" Version="$(Version)"
            UpgradeCode="446736B4-755A-44CA-919E-E961BD823EA4" Scope="perMachine" Compressed="yes">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Ghostwright CLI is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Veilrig CLI is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="AppIcon" SourceFile="$(IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="Ghostwright CLI">
+      <Directory Id="INSTALLFOLDER" Name="Veilrig CLI">
         <Component Id="CliExe" Bitness="always64">
-          <File Id="GhostwrightExe" Source="$(SourceDir)\ghostwright.exe" KeyPath="yes" />
+          <File Id="VeilrigExe" Source="$(SourceDir)\veilrig.exe" KeyPath="yes" />
           <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]" Action="set"
                        Part="last" System="yes" Permanent="no" />
         </Component>
       </Directory>
     </StandardDirectory>
 
-    <Feature Id="Main" Title="Ghostwright CLI" Level="1">
+    <Feature Id="Main" Title="Veilrig CLI" Level="1">
       <ComponentRef Id="CliExe" />
     </Feature>
   </Package>

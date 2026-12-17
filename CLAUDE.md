@@ -1,18 +1,18 @@
-# Ghostwright
+# Veilrig
 
 Open-source, 100% Rust computer-use agent (screen + voice/text in, mouse/keyboard out), exposed as a
 Rust library, REST/SSE/WebSocket, MCP and a CLI. Targets Linux (X11), Windows, macOS. See README.md.
 
 ## Layout (Cargo workspace, `crates/*`)
 
-- `ghostwright-core` — shared types, config, actions, executor, grammar, mock desktop. No platform code.
-- `ghostwright-agent` — the agent loop (decide/sample/execute, interruptible).
-- `ghostwright-models` — model providers (Anthropic, OpenAI-compatible, Gemini).
-- `ghostwright-platform` — screen/input/windows/clipboard backends per OS (+ AT-SPI on Linux).
-- `ghostwright-overlay` — AI cursor, top bar, Stop button overlay.
-- `ghostwright-voice` — mic, VAD, speech-to-text, spoken replies.
-- `ghostwright-server` / `ghostwright-mcp` / `ghostwright-sdk` — API surfaces.
-- `ghostwright-cli` (`ghostwright` binary) and `ghostwright-ui` (desktop app).
+- `veilrig-core` — shared types, config, actions, executor, grammar, mock desktop. No platform code.
+- `veilrig-agent` — the agent loop (decide/sample/execute, interruptible).
+- `veilrig-models` — model providers (Anthropic, OpenAI-compatible, Gemini).
+- `veilrig-platform` — screen/input/windows/clipboard backends per OS (+ AT-SPI on Linux).
+- `veilrig-overlay` — AI cursor, top bar, Stop button overlay.
+- `veilrig-voice` — mic, VAD, speech-to-text, spoken replies.
+- `veilrig-server` / `veilrig-mcp` / `veilrig-sdk` — API surfaces.
+- `veilrig-cli` (`veilrig` binary) and `veilrig-ui` (desktop app).
 
 ## Commands
 
@@ -28,7 +28,7 @@ Details of what CI runs per OS: `.github/workflows/ci.yml`. Releases: `.github/w
 ## Rules
 
 - Rust only. An optional Python sidecar is allowed only for small ML models; nothing else.
-- Keep OS-specific code inside `ghostwright-platform` / `ghostwright-overlay` / `ghostwright-voice` behind
+- Keep OS-specific code inside `veilrig-platform` / `veilrig-overlay` / `veilrig-voice` behind
   `cfg`; Windows/macOS code can't be run on Linux, so it must at least compile and have unit tests for
   its pure parts.
 - Every new capability should be reachable through the API, not only the CLI/UI.
