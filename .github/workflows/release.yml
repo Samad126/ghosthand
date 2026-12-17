@@ -52,7 +52,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       MSI_VERSION: ${{ needs.version.outputs.msi }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # A tag's own cache cannot be reused by the next tag, but a tag can restore what the main
       # branch saved. So only main / scheduled runs save; tag runs just restore.
@@ -98,7 +98,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -173,7 +173,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # A tag's own cache cannot be reused by the next tag, but a tag can restore what the main
       # branch saved. So only main / scheduled runs save; tag runs just restore.
