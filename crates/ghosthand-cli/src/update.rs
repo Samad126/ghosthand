@@ -243,6 +243,24 @@ pub fn install(product: Product, file: &Path) -> Result<Installed> {
             .map(|_| ())
             .map_err(|e| Error::platform(format!("cannot start the installer: {e}")))
     };
+    // Run an installer that asks for a password and wait for it, so the person is told how it ended.
+    let run = |c: &mut Command| -> Result<()> {
+        let out = c
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Error::platform(format!("cannot start the installer: {e}")))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let text = String::from_utf8_lossy(&out.stderr);
+        let text = text.trim();
+        Err(Error::platform(match out.status.code() {
+            Some(126) => "the installation was not authorised".to_string(),
+            Some(127) => "no authentication agent is running to ask for the password".to_string(),
+            _ if text.is_empty() => format!("the installer failed ({})", out.status),
+            _ => format!("the installer failed: {text}"),
+        }))
+    };
     if cfg!(windows) {
         // Upgrades in place (the packages share an upgrade code); Windows asks for permission.
         spawn(
@@ -259,15 +277,14 @@ pub fn install(product: Product, file: &Path) -> Result<Installed> {
                 let p = safe_path(file)
                     .ok_or_else(|| Error::platform("unexpected characters in the download path"))?;
                 // The administrator password prompt is macOS's own.
-                spawn(Command::new("osascript").args([
+                run(Command::new("osascript").args([
                     "-e",
                     &format!(
                         "do shell script \"/usr/sbin/installer -pkg {p} -target /\" with administrator privileges"
                     ),
                 ]))?;
                 Ok(Installed::Manual(
-                    "Enter your password in the macOS prompt; Ghosthand is updated when it closes."
-                        .into(),
+                    "Ghosthand is updated. Start it again to use the new version.".into(),
                 ))
             }
             Product::Desktop => replace_mac_app(file).map(|()| Installed::ExitNow),
@@ -278,10 +295,9 @@ pub fn install(product: Product, file: &Path) -> Result<Installed> {
         .to_str()
         .ok_or_else(|| Error::platform("unexpected characters in the download path"))?;
     if which("pkexec") {
-        spawn(Command::new("pkexec").args(["dpkg", "-i", p]))?;
+        run(Command::new("pkexec").args(["dpkg", "-i", p]))?;
         Ok(Installed::Manual(
-            "Allow the installation in the system prompt; it is done when the prompt closes."
-                .into(),
+            "Updated. Close and start Ghosthand again to use the new version.".into(),
         ))
     } else {
         Ok(Installed::Manual(format!(
