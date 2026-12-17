@@ -40,6 +40,10 @@ pub struct App {
     session_key: String,
     /// A key for the current provider is saved in `secrets.toml`.
     key_saved: bool,
+    /// A speech-to-text key typed in Settings (kept on Save).
+    voice_key: String,
+    /// `(secret name, a key is saved under it)` for the speech key, reloaded when the name changes.
+    voice_key_cache: (String, bool),
     speed_idx: usize,
     minimize_on_run: bool,
     auto_approve: bool,
@@ -91,6 +95,8 @@ impl App {
             we_minimized: false,
             monitors: veilrig_platform::query_monitors(None).unwrap_or_default(),
             speech: Default::default(),
+            voice_key: String::new(),
+            voice_key_cache: (String::new(), false),
             focus_input: false,
             hotkey_text: String::new(),
             hotkey_problem: None,
@@ -844,6 +850,24 @@ impl App {
                             ui.selectable_value(&mut self.cfg.voice.stt, SttKind::Local, "Built-in (local model)");
                         });
                 });
+                if matches!(self.cfg.voice.stt, SttKind::Openai | SttKind::Gemini) {
+                    let name = self.cfg.voice.key_name();
+                    if self.voice_key_cache.0 != name {
+                        self.voice_key_cache = (name.clone(), veilrig_core::secrets::load(&name).is_some());
+                    }
+                    let saved = self.voice_key_cache.1;
+                    field(ui, "Speech key", Some("Saved on this computer when you press Save"), |ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut self.voice_key)
+                                .password(true)
+                                .hint_text(if saved { "a key is saved; type to replace it" } else { "paste your key" })
+                                .desired_width(260.0),
+                        );
+                        if saved && secondary(ui, "Forget saved key", true).clicked() {
+                            self.forget_voice_key();
+                        }
+                    });
+                }
                 field(
                     ui,
                     "Only act when addressed",
@@ -894,6 +918,10 @@ impl App {
             self.updater.settings_ui(ui, &mut self.cfg.update.check);
 
             ui.add_space(18.0);
+            ui.add_space(6.0);
+            let (status, ready) = self.voice_status();
+            ui.label(RichText::new(status).size(12.0).color(if ready { OK } else { WARN }));
+            ui.add_space(14.0);
             let root = veilrig_voice::models::model_root(self.cfg.voice.model_dir.as_deref());
             self.speech.ui(ui, &root);
 
@@ -910,6 +938,45 @@ impl App {
             });
             ui.add_space(30.0);
         });
+    }
+
+    fn forget_voice_key(&mut self) {
+        let name = self.cfg.voice.key_name();
+        let msg = match veilrig_core::secrets::save(&name, None) {
+            Ok(()) => {
+                self.voice_key_cache = (name, false);
+                "Saved speech key forgotten.".to_string()
+            }
+            Err(e) => format!("Could not forget the key: {e}"),
+        };
+        self.notice = Some((msg, Instant::now()));
+    }
+
+    /// One plain sentence about whether voice can work right now, and whether it can.
+    fn voice_status(&self) -> (String, bool) {
+        let typed = !self.voice_key.trim().is_empty();
+        match self.cfg.voice.stt {
+            SttKind::Openai | SttKind::Gemini => {
+                let who = if self.cfg.voice.stt == SttKind::Gemini { "Gemini" } else { "OpenAI" };
+                if typed || self.cfg.voice.resolve_api_key().is_some() {
+                    (format!("Voice is ready: your speech is sent to {who} to be transcribed."), true)
+                } else {
+                    (
+                        "Voice is not set up yet. Paste a key above, or choose Built-in to run on this computer (no key). You can always type a task instead.".into(),
+                        false,
+                    )
+                }
+            }
+            SttKind::Local if !veilrig_voice::engine_compiled() => (
+                "This build has no built-in speech engine. Choose OpenAI or Gemini and paste a key, or install a newer build.".into(),
+                false,
+            ),
+            SttKind::Local => (
+                "Built-in runs on this computer. Download a speech model below once, then voice works with no key.".into(),
+                true,
+            ),
+            SttKind::Mock => ("Mock speech is for tests.".into(), true),
+        }
     }
 
     fn forget_key(&mut self) {
@@ -932,6 +999,23 @@ impl App {
                 Ok(()) => {
                     self.key_saved = true;
                     self.session_key.clear();
+                }
+                Err(e) => key_problem = Some(e.to_string()),
+            }
+        }
+        // The same for a speech-to-text key (OpenAI-style or Gemini).
+        let typed_voice = self.voice_key.trim().to_string();
+        if !typed_voice.is_empty()
+            && matches!(self.cfg.voice.stt, SttKind::Openai | SttKind::Gemini)
+        {
+            let name = self.cfg.voice.key_name();
+            match veilrig_core::secrets::save(&name, Some(&typed_voice)) {
+                Ok(()) => {
+                    self.voice_key_cache = (name, true);
+                    self.voice_key.clear();
+                    // The model key may share the name (an OpenAI key used for both).
+                    self.key_saved =
+                        veilrig_core::secrets::load(&self.cfg.provider.key_name()).is_some();
                 }
                 Err(e) => key_problem = Some(e.to_string()),
             }

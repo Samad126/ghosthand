@@ -3,6 +3,7 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+- **Voice works out of the box.** The installers now include the built-in speech engine, and Settings > Voice has a field for an OpenAI or Gemini key (saved privately) plus a plain status line. The "no speech-to-text" message now says what to do. An old `wake_words = ["ghosthand"]` default is upgraded to `veilrig`.
 - Dependencies: toml 1.2, base64 0.23, sha2 0.11, tiny-skia 0.12, tokio-tungstenite 0.30.
 - Moved the workspace to Rust edition 2024 (needs Rust 1.89, as before). No behaviour change; the code is reformatted with the 2024 style.
 - 0.2.x releases also carry the installers under the old `ghosthand-…` names, so 0.1.x can update itself (0.2.0 was patched by hand). Crates now declare their repository.

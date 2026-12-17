@@ -60,7 +60,7 @@ jobs:
         with:
           shared-key: release-windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p veilrig -p veilrig-ui
+      - run: cargo build --release -p veilrig -p veilrig-ui --features veilrig/local-stt,veilrig-ui/local-stt
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
       - name: Installers
@@ -111,7 +111,7 @@ jobs:
       - name: Build both architectures
         run: |
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --target "$t" -p veilrig -p veilrig-ui
+            cargo build --release --target "$t" -p veilrig -p veilrig-ui --features veilrig/local-stt,veilrig-ui/local-stt
           done
           mkdir -p universal
           for b in veilrig veilrig-ui; do
@@ -181,7 +181,7 @@ jobs:
         with:
           shared-key: release-linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p veilrig -p veilrig-ui
+      - run: cargo build --release -p veilrig -p veilrig-ui --features veilrig/local-stt,veilrig-ui/local-stt
       - run: cargo install cargo-deb --locked
       - name: Packages
         run: |
