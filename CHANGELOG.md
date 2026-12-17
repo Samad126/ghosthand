@@ -3,7 +3,8 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
-- **Renamed the project from Ghosthand to Veilrig** (crates, binary, config folder, environment variables `VEILRIG_*`, installers). Existing settings, models and run history are moved from the old `ghosthand` folders automatically on first start.
+- README: demo GIF of the AI cursor and top bar; upgrade notes for people coming from Ghosthand.
+- **Renamed the project from Ghosthand to Veilrig** (crates, binary, config folder, environment variables `VEILRIG_*`, installers). Existing settings, models and run history are moved from the old `ghosthand` folders automatically on first start. `GHOSTHAND_*` environment variables are no longer read; use `VEILRIG_*`. 0.1.x cannot self-update to this release (new installer names), so install it by hand once.
 - CodeQL and cargo-audit workflows, Dependabot, security policy, contributing docs, roadmap.
 
 ## [0.1.1]
