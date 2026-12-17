@@ -44,7 +44,15 @@ STAGE="$(mktemp -d)"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
-hdiutil create -volname "Veilrig" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+make_dmg() { hdiutil create -volname "Veilrig" -srcfolder "$STAGE" -ov -format UDZO "$@" "$DMG"; }
+if ! make_dmg; then
+  # The automatic size estimate can come out too small for a large app ("No space left on
+  # device" while copying into the image). Detach any half-made volume, give it room, retry.
+  hdiutil detach /Volumes/Veilrig -force >/dev/null 2>&1 || true
+  need="$(du -sm "$STAGE" | cut -f1)"
+  rm -f "$DMG"
+  make_dmg -size "$((need * 2 + 100))m"
+fi
 if [ -n "${SIGN_IDENTITY:-}" ]; then
   codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
 fi
