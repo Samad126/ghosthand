@@ -84,7 +84,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "veilrig.exe --help failed" }
           Start-Process msiexec -Wait -ArgumentList "/i","dist\veilrig-desktop-$env:VERSION-windows-x64.msi","/qn"
           if (-not (Test-Path "C:\Program Files\Veilrig Desktop\veilrig-ui.exe")) { throw "desktop app missing" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: dist/*
@@ -160,7 +160,7 @@ jobs:
         run: |
           sudo installer -pkg "dist/veilrig-$VERSION-macos-universal.pkg" -target /
           /usr/local/bin/veilrig --help > /dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: dist/*
@@ -194,7 +194,7 @@ jobs:
         run: |
           sudo dpkg -i "dist/veilrig-$VERSION-linux-amd64.deb" || sudo apt-get install -f -y
           veilrig --help > /dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: dist/*
