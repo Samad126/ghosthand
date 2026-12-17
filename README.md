@@ -6,6 +6,10 @@
 
 ![Veilrig: an open-source, 100% Rust computer-use agent](docs/veilrig-banner.png)
 
+![Demo: the AI cursor glides to Save and ripples as it clicks, while the top bar says what Veilrig is doing](docs/demo.gif)
+
+*The AI cursor and the top bar, recorded on a nested X11 display. Every item is also drawable through the API (`POST /v1/overlay`).*
+
 **An open-source, 100 % Rust alternative to OpenAI's Skydive** — a fast, interruptible computer-use agent
 that looks at your screen, listens (or reads), and clicks, types and scrolls for you. Every capability is
 also an API: Rust library, REST, Server-Sent Events, WebSocket, MCP, and a CLI.
@@ -39,6 +43,11 @@ Two products, for Windows, macOS and Linux. Download them from the [latest relea
 Plain archives (`.zip`, `.tar.gz`) and `SHA256SUMS` are attached too.
 
 **Updating.** Nothing to download by hand: in the desktop app, **Settings > Updates** (it also checks when it starts, which you can switch off there or with `update.check = false`) and press *Update and restart*; for the CLI run `veilrig update` (`--check` only says whether a newer version exists). The installer for your system is downloaded from the release, checked against its `SHA256SUMS`, and run (Windows asks for permission once, macOS asks for your password for the CLI package, Linux uses `pkexec`). The checksum catches damaged downloads; it is not a signature.
+
+**Coming from Ghosthand (0.1.x)?** The project was renamed to Veilrig in 0.2.0.
+* Your settings, speech models and run history in the old `ghosthand` folders are moved to `veilrig` automatically the first time you start it.
+* Environment variables are **not** carried over: `GHOSTHAND_*` is no longer read. Use `VEILRIG_CONFIG`, `VEILRIG_TOKEN`, `VEILRIG_URL` and `VEILRIG_MAC_OVERLAY` instead (same names, new prefix). Update scripts, service files and MCP client configs that set them, and any that call the `ghosthand` command.
+* 0.1.x cannot update itself to 0.2.0 (it looks for installers named `ghosthand-…`). Download the 0.2.0 installer from the [releases page](https://github.com/Samad126/veilrig/releases/latest) once; later updates work as usual.
 
 **First run on Windows and macOS.** The installers are not signed unless the project's maintainers add signing certificates to the release workflow, so:
 
