@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Samad126/veilrig)](https://github.com/Samad126/veilrig/releases/latest)
 
-![Veilrig: an open-source, 100% Rust computer-use agent](docs/social-preview.png)
+![Veilrig: an open-source, 100% Rust computer-use agent](docs/veilrig-banner.png)
 
 **An open-source, 100 % Rust alternative to OpenAI's Skydive** — a fast, interruptible computer-use agent
 that looks at your screen, listens (or reads), and clicks, types and scrolls for you. Every capability is
