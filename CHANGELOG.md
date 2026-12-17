@@ -3,6 +3,7 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+- CodeQL and cargo-audit workflows, Dependabot, security policy, contributing docs, roadmap.
 
 ## [0.1.1]
 - Save the API key on this machine (private `secrets.toml`), used by the app and the CLI.
