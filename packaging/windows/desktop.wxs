@@ -3,7 +3,7 @@
   Veilrig Desktop for Windows: installs veilrig-ui.exe and a Start-menu shortcut.
 
   Build (WiX 4+):
-    wix build -arch x64 -d Version=0.2.0 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o veilrig-desktop.msi
+    wix build -arch x64 -d Version=0.2.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o veilrig-desktop.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Veilrig Desktop" Manufacturer="Veilrig" Version="$(Version)"
