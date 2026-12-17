@@ -8,6 +8,6 @@ labels: bug
 **Steps to reproduce**
 
 **Environment**
-- Ghostwright version (`ghostwright --version`):
+- Veilrig version (`veilrig --version`):
 - OS and display server (X11/Windows/macOS):
 - Model provider:

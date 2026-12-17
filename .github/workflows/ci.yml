@@ -32,6 +32,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Crates whose tests need no desktop session: everything.
-      - run: cargo test -p ghostwright-core -p ghostwright-agent -p ghostwright-models -p ghostwright-server -p ghostwright-mcp
+      - run: cargo test -p veilrig-core -p veilrig-agent -p veilrig-models -p veilrig-server -p veilrig-mcp
       # The others: only their unit tests (their end-to-end tests drive an X server).
-      - run: cargo test --lib -p ghostwright-platform -p ghostwright-overlay -p ghostwright-voice -p ghostwright-cli
+      - run: cargo test --lib -p veilrig-platform -p veilrig-overlay -p veilrig-voice -p veilrig-cli

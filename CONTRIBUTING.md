@@ -1,11 +1,11 @@
-# Contributing to Ghostwright
+# Contributing to Veilrig
 
-Thanks for helping! Ghostwright is 100% Rust (an optional Python sidecar is allowed only for small ML models).
+Thanks for helping! Veilrig is 100% Rust (an optional Python sidecar is allowed only for small ML models).
 
 ## Setup
 
 ```bash
-git clone https://github.com/Samad126/ghostwright && cd ghostwright
+git clone https://github.com/Samad126/veilrig && cd veilrig
 cargo build
 ```
 

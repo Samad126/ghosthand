@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Ghostwright</string>
-  <key>CFBundleDisplayName</key><string>Ghostwright</string>
-  <key>CFBundleIdentifier</key><string>com.ghostwright.desktop</string>
-  <key>CFBundleExecutable</key><string>ghostwright-ui</string>
+  <key>CFBundleName</key><string>Veilrig</string>
+  <key>CFBundleDisplayName</key><string>Veilrig</string>
+  <key>CFBundleIdentifier</key><string>com.veilrig.desktop</string>
+  <key>CFBundleExecutable</key><string>veilrig-ui</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>@VERSION@</string>
@@ -14,6 +14,6 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Ghostwright listens to your voice when you turn voice control on, so you can tell it what to do.</string>
+  <string>Veilrig listens to your voice when you turn voice control on, so you can tell it what to do.</string>
 </dict>
 </plist>

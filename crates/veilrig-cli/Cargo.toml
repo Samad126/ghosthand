@@ -1,0 +1,64 @@
+[package]
+name = "veilrig-cli"
+description = "The `veilrig` command-line tool: run tasks, serve the API, MCP server, voice mode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "veilrig"
+path = "src/main.rs"
+
+[features]
+default = ["atspi"]
+# Numbered list of the focused app's controls via AT-SPI (see the README).
+atspi = ["veilrig-platform/atspi"]
+# The built-in speech engine (sherpa-onnx). Off by default; see veilrig-voice.
+local-stt = ["veilrig-voice/local-stt"]
+
+[dependencies]
+veilrig-core.workspace = true
+veilrig-agent = { path = "../veilrig-agent" }
+veilrig-models = { path = "../veilrig-models" }
+veilrig-platform = { path = "../veilrig-platform" }
+veilrig-overlay = { path = "../veilrig-overlay" }
+veilrig-voice = { path = "../veilrig-voice" }
+veilrig-server = { path = "../veilrig-server" }
+veilrig-mcp = { path = "../veilrig-mcp" }
+veilrig-sdk = { path = "../veilrig-sdk" }
+anyhow.workspace = true
+async-trait.workspace = true
+axum = "0.8"
+futures.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json.workspace = true
+veilrig-sdk = { path = "../veilrig-sdk" }
+tempfile = "3"
+wiremock = "0.6"
+
+[lints]
+workspace = true
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_Console"] }
+
+# `cargo deb -p veilrig-cli` (see .github/workflows/release.yml)
+[package.metadata.deb]
+name = "veilrig"
+maintainer = "Veilrig contributors"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+extended-description = "Veilrig looks at your screen, listens or reads, and clicks, types and scrolls for you. This package is the command-line tool: run tasks, serve the API, MCP server, voice mode."
+assets = [["target/release/veilrig", "usr/bin/", "755"]]

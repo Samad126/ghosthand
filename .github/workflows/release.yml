@@ -6,8 +6,8 @@
 # Run it by hand from the Actions tab to build everything without making a release.
 #
 # Two products per system:
-#   ghostwright          the command-line tool (run, up, serve, mcp, listen, ...)
-#   ghostwright-desktop  the desktop app (ghostwright-ui)
+#   veilrig          the command-line tool (run, up, serve, mcp, listen, ...)
+#   veilrig-desktop  the desktop app (veilrig-ui)
 #
 # Signing is optional. Without the secrets below the installers are unsigned: Windows shows
 # SmartScreen's "unknown publisher" warning and macOS needs a right-click > Open the first time.
@@ -60,30 +60,30 @@ jobs:
         with:
           shared-key: release-windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p ghostwright-cli -p ghostwright-ui
+      - run: cargo build --release -p veilrig-cli -p veilrig-ui
       - name: Install WiX
         run: dotnet tool install --global wix --version 5.0.2
       - name: Installers
         shell: bash
         run: |
           mkdir dist
-          for pair in "cli:ghostwright" "desktop:ghostwright-desktop"; do
+          for pair in "cli:veilrig" "desktop:veilrig-desktop"; do
             src="${pair%%:*}"; name="${pair##*:}"
             wix build -arch x64 -d "Version=$MSI_VERSION" -d 'SourceDir=target\release' \
               -d 'IconPath=packaging\icon.ico' "packaging/windows/$src.wxs" \
               -o "dist/$name-$VERSION-windows-x64.msi"
           done
           # Plain archives, for people who do not want an installer.
-          (cd target/release && 7z a "../../dist/ghostwright-$VERSION-windows-x64.zip" ghostwright.exe)
-          (cd target/release && 7z a "../../dist/ghostwright-desktop-$VERSION-windows-x64.zip" ghostwright-ui.exe)
+          (cd target/release && 7z a "../../dist/veilrig-$VERSION-windows-x64.zip" veilrig.exe)
+          (cd target/release && 7z a "../../dist/veilrig-desktop-$VERSION-windows-x64.zip" veilrig-ui.exe)
       - name: Smoke test the installers
         shell: pwsh
         run: |
-          Start-Process msiexec -Wait -ArgumentList "/i","dist\ghostwright-$env:VERSION-windows-x64.msi","/qn"
-          & "C:\Program Files\Ghostwright CLI\ghostwright.exe" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "ghostwright.exe --help failed" }
-          Start-Process msiexec -Wait -ArgumentList "/i","dist\ghostwright-desktop-$env:VERSION-windows-x64.msi","/qn"
-          if (-not (Test-Path "C:\Program Files\Ghostwright Desktop\ghostwright-ui.exe")) { throw "desktop app missing" }
+          Start-Process msiexec -Wait -ArgumentList "/i","dist\veilrig-$env:VERSION-windows-x64.msi","/qn"
+          & "C:\Program Files\Veilrig CLI\veilrig.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "veilrig.exe --help failed" }
+          Start-Process msiexec -Wait -ArgumentList "/i","dist\veilrig-desktop-$env:VERSION-windows-x64.msi","/qn"
+          if (-not (Test-Path "C:\Program Files\Veilrig Desktop\veilrig-ui.exe")) { throw "desktop app missing" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -111,14 +111,14 @@ jobs:
       - name: Build both architectures
         run: |
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --target "$t" -p ghostwright-cli -p ghostwright-ui
+            cargo build --release --target "$t" -p veilrig-cli -p veilrig-ui
           done
           mkdir -p universal
-          for b in ghostwright ghostwright-ui; do
+          for b in veilrig veilrig-ui; do
             lipo -create -output "universal/$b" \
               "target/aarch64-apple-darwin/release/$b" "target/x86_64-apple-darwin/release/$b"
           done
-          lipo -info universal/ghostwright universal/ghostwright-ui
+          lipo -info universal/veilrig universal/veilrig-ui
       - name: Set up signing (only when the certificate secret exists)
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -141,9 +141,9 @@ jobs:
       - name: Bundles
         run: |
           mkdir dist
-          packaging/macos/build-app.sh "$VERSION" universal/ghostwright-ui dist
-          packaging/macos/build-pkg.sh "$VERSION" universal/ghostwright dist
-          rm -rf dist/Ghostwright.app
+          packaging/macos/build-app.sh "$VERSION" universal/veilrig-ui dist
+          packaging/macos/build-pkg.sh "$VERSION" universal/veilrig dist
+          rm -rf dist/Veilrig.app
       - name: Notarize (only when signed)
         if: ${{ env.SIGN_IDENTITY != '' }}
         env:
@@ -158,8 +158,8 @@ jobs:
           done
       - name: Smoke test the CLI package
         run: |
-          sudo installer -pkg "dist/ghostwright-$VERSION-macos-universal.pkg" -target /
-          /usr/local/bin/ghostwright --help > /dev/null
+          sudo installer -pkg "dist/veilrig-$VERSION-macos-universal.pkg" -target /
+          /usr/local/bin/veilrig --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: macos
@@ -181,19 +181,19 @@ jobs:
         with:
           shared-key: release-linux
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p ghostwright-cli -p ghostwright-ui
+      - run: cargo build --release -p veilrig-cli -p veilrig-ui
       - run: cargo install cargo-deb --locked
       - name: Packages
         run: |
           mkdir dist
-          cargo deb --no-build -p ghostwright-cli -o "dist/ghostwright-$VERSION-linux-amd64.deb"
-          cargo deb --no-build -p ghostwright-ui -o "dist/ghostwright-desktop-$VERSION-linux-amd64.deb"
-          tar -C target/release -czf "dist/ghostwright-$VERSION-linux-x86_64.tar.gz" ghostwright
-          tar -C target/release -czf "dist/ghostwright-desktop-$VERSION-linux-x86_64.tar.gz" ghostwright-ui
+          cargo deb --no-build -p veilrig-cli -o "dist/veilrig-$VERSION-linux-amd64.deb"
+          cargo deb --no-build -p veilrig-ui -o "dist/veilrig-desktop-$VERSION-linux-amd64.deb"
+          tar -C target/release -czf "dist/veilrig-$VERSION-linux-x86_64.tar.gz" veilrig
+          tar -C target/release -czf "dist/veilrig-desktop-$VERSION-linux-x86_64.tar.gz" veilrig-ui
       - name: Smoke test
         run: |
-          sudo dpkg -i "dist/ghostwright-$VERSION-linux-amd64.deb" || sudo apt-get install -f -y
-          ghostwright --help > /dev/null
+          sudo dpkg -i "dist/veilrig-$VERSION-linux-amd64.deb" || sudo apt-get install -f -y
+          veilrig --help > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -218,4 +218,4 @@ jobs:
           flags=""
           case "$GITHUB_REF_NAME" in *-*) flags="--prerelease";; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --draft --generate-notes $flags --title "Ghostwright ${GITHUB_REF_NAME#v}"
+            --draft --generate-notes $flags --title "Veilrig ${GITHUB_REF_NAME#v}"

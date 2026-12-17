@@ -1,0 +1,28 @@
+[package]
+name = "veilrig-server"
+description = "REST + SSE + WebSocket API server for Veilrig"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+veilrig-core.workspace = true
+veilrig-agent = { path = "../veilrig-agent" }
+axum = { version = "0.8", features = ["ws"] }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+veilrig-voice = { path = "../veilrig-voice" }
+tokio-tungstenite = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+veilrig-models = { path = "../veilrig-models" }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
