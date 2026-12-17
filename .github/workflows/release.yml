@@ -218,19 +218,6 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # 0.1.x (named "ghosthand") looks for installers called ghosthand-*, so for the 0.2.x series
-      # the installers it can run are also attached under those names. Drop this step once 0.1.x
-      # is no longer in use.
-      - name: Legacy installer names (for 0.1.x self-update)
-        if: startsWith(github.ref_name, 'v0.2.')
-        run: |
-          cd dist
-          v="${GITHUB_REF_NAME#v}"
-          for f in "veilrig-$v-windows-x64.msi" "veilrig-desktop-$v-windows-x64.msi" \
-                   "veilrig-$v-macos-universal.pkg" "veilrig-desktop-$v-macos-universal.app.zip" \
-                   "veilrig-$v-linux-amd64.deb" "veilrig-desktop-$v-linux-amd64.deb"; do
-            [ -f "$f" ] && cp "$f" "ghosthand${f#veilrig}"
-          done
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Draft release

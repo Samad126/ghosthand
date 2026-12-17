@@ -652,13 +652,7 @@ pub struct Config {
 
 impl Config {
     pub fn from_toml(s: &str) -> Result<Self> {
-        let mut cfg: Self = toml::from_str(s).map_err(|e| Error::Config(e.to_string()))?;
-        // Before 0.2 the project was called "ghosthand" and its default wake word was that name.
-        // A config saved with just that default gets the new default; a custom list is kept.
-        if cfg.voice.wake_words == ["ghosthand"] {
-            cfg.voice.wake_words = VoiceConfig::default().wake_words;
-        }
-        Ok(cfg)
+        toml::from_str(s).map_err(|e| Error::Config(e.to_string()))
     }
 
     pub fn to_toml(&self) -> Result<String> {
@@ -689,18 +683,6 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_old_default_wake_word_is_upgraded_but_custom_lists_are_kept() {
-        let old = Config::from_toml("[voice]\nwake_words = [\"ghosthand\"]\n").unwrap();
-        assert_eq!(old.voice.wake_words, vec!["veilrig".to_string()]);
-        let custom =
-            Config::from_toml("[voice]\nwake_words = [\"jarvis\", \"ghosthand\"]\n").unwrap();
-        assert_eq!(
-            custom.voice.wake_words,
-            vec!["jarvis".to_string(), "ghosthand".to_string()]
-        );
-    }
 
     #[test]
     fn parses_partial_toml() {
