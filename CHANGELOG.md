@@ -3,6 +3,7 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+- **Renamed the project from Ghosthand to Ghostwright** (crates, binary, config folder, environment variables `GHOSTWRIGHT_*`, installers). Move an existing `~/.config/ghosthand` to `~/.config/ghostwright` to keep your settings.
 - CodeQL and cargo-audit workflows, Dependabot, security policy, contributing docs, roadmap.
 
 ## [0.1.1]

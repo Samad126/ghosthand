@@ -1,18 +1,18 @@
-# Ghosthand
+# Ghostwright
 
 Open-source, 100% Rust computer-use agent (screen + voice/text in, mouse/keyboard out), exposed as a
 Rust library, REST/SSE/WebSocket, MCP and a CLI. Targets Linux (X11), Windows, macOS. See README.md.
 
 ## Layout (Cargo workspace, `crates/*`)
 
-- `ghosthand-core` — shared types, config, actions, executor, grammar, mock desktop. No platform code.
-- `ghosthand-agent` — the agent loop (decide/sample/execute, interruptible).
-- `ghosthand-models` — model providers (Anthropic, OpenAI-compatible, Gemini).
-- `ghosthand-platform` — screen/input/windows/clipboard backends per OS (+ AT-SPI on Linux).
-- `ghosthand-overlay` — AI cursor, top bar, Stop button overlay.
-- `ghosthand-voice` — mic, VAD, speech-to-text, spoken replies.
-- `ghosthand-server` / `ghosthand-mcp` / `ghosthand-sdk` — API surfaces.
-- `ghosthand-cli` (`ghosthand` binary) and `ghosthand-ui` (desktop app).
+- `ghostwright-core` — shared types, config, actions, executor, grammar, mock desktop. No platform code.
+- `ghostwright-agent` — the agent loop (decide/sample/execute, interruptible).
+- `ghostwright-models` — model providers (Anthropic, OpenAI-compatible, Gemini).
+- `ghostwright-platform` — screen/input/windows/clipboard backends per OS (+ AT-SPI on Linux).
+- `ghostwright-overlay` — AI cursor, top bar, Stop button overlay.
+- `ghostwright-voice` — mic, VAD, speech-to-text, spoken replies.
+- `ghostwright-server` / `ghostwright-mcp` / `ghostwright-sdk` — API surfaces.
+- `ghostwright-cli` (`ghostwright` binary) and `ghostwright-ui` (desktop app).
 
 ## Commands
 
@@ -28,7 +28,7 @@ Details of what CI runs per OS: `.github/workflows/ci.yml`. Releases: `.github/w
 ## Rules
 
 - Rust only. An optional Python sidecar is allowed only for small ML models; nothing else.
-- Keep OS-specific code inside `ghosthand-platform` / `ghosthand-overlay` / `ghosthand-voice` behind
+- Keep OS-specific code inside `ghostwright-platform` / `ghostwright-overlay` / `ghostwright-voice` behind
   `cfg`; Windows/macOS code can't be run on Linux, so it must at least compile and have unit tests for
   its pure parts.
 - Every new capability should be reachable through the API, not only the CLI/UI.

@@ -1,0 +1,28 @@
+[package]
+name = "ghostwright-server"
+description = "REST + SSE + WebSocket API server for Ghostwright"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghostwright-core.workspace = true
+ghostwright-agent = { path = "../ghostwright-agent" }
+axum = { version = "0.8", features = ["ws"] }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ghostwright-voice = { path = "../ghostwright-voice" }
+tokio-tungstenite = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+ghostwright-models = { path = "../ghostwright-models" }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

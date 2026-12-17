@@ -1,11 +1,11 @@
-# Contributing to Ghosthand
+# Contributing to Ghostwright
 
-Thanks for helping! Ghosthand is 100% Rust (an optional Python sidecar is allowed only for small ML models).
+Thanks for helping! Ghostwright is 100% Rust (an optional Python sidecar is allowed only for small ML models).
 
 ## Setup
 
 ```bash
-git clone https://github.com/Samad126/ghosthand && cd ghosthand
+git clone https://github.com/Samad126/ghostwright && cd ghostwright
 cargo build
 ```
 

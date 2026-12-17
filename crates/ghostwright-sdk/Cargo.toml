@@ -1,0 +1,26 @@
+[package]
+name = "ghostwright-sdk"
+description = "Typed Rust client for the Ghostwright API"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghostwright-core.workspace = true
+bytes = "1"
+futures.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = "0.29"
+uuid.workspace = true
+
+[dev-dependencies]
+ghostwright-agent = { path = "../ghostwright-agent" }
+ghostwright-models = { path = "../ghostwright-models" }
+ghostwright-server = { path = "../ghostwright-server" }
+
+[lints]
+workspace = true

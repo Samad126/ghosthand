@@ -1,0 +1,24 @@
+[package]
+name = "ghostwright-agent"
+description = "Real-time agent loop for Ghostwright"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghostwright-core.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+image.workspace = true
+ghostwright-models = { path = "../ghostwright-models" }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true
