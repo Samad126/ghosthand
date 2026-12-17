@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-platform = { path = "../veilrig-platform" }
+veilrig-platform.workspace = true
 ab_glyph = "0.2"
 font8x8 = "0.3"
 tiny-skia = "0.11"

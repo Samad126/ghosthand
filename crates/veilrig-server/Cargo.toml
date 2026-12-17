@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-agent = { path = "../veilrig-agent" }
+veilrig-agent.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 futures.workspace = true
 serde.workspace = true
@@ -17,10 +17,10 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-veilrig-voice = { path = "../veilrig-voice" }
+veilrig-voice.workspace = true
 tokio-tungstenite = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
-veilrig-models = { path = "../veilrig-models" }
+veilrig-models.workspace = true
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 
