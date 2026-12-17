@@ -18,7 +18,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 veilrig-voice.workspace = true
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 veilrig-models.workspace = true
 http-body-util = "0.1"
