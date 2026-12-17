@@ -3,7 +3,7 @@
   Ghosthand Desktop for Windows: installs ghosthand-ui.exe and a Start-menu shortcut.
 
   Build (WiX 4+):
-    wix build -arch x64 -d Version=0.1.0 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o ghosthand-desktop.msi
+    wix build -arch x64 -d Version=0.1.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\desktop.wxs -o ghosthand-desktop.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Ghosthand Desktop" Manufacturer="Ghosthand" Version="$(Version)"
