@@ -3,6 +3,9 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+- **Windows and macOS text in the overlay.** The top bar and cursor label looked for Linux fonts only, so on Windows they fell back to a tiny bitmap font and non-English text (for example Azerbaijani) came out garbled. They now load Segoe UI / Arial (Windows) and Arial (macOS). Compiles and unit-tested; not yet checked on a real Windows desktop.
+- **Update check no longer fails when GitHub's API limit is hit.** The 403 "rate limit exceeded" (60 unauthenticated requests an hour per IP address, not specific to any OS) now falls back to the release page.
+- **The agent puts your mouse back.** After a click or scroll the real pointer returns to where you had it; the AI cursor still shows where the agent acted. Turn off with `agent.restore_pointer = false`.
 
 ## [0.2.1] - 2026-12-17
 - **Voice works out of the box.** The installers now include the built-in speech engine, and Settings > Voice has a field for an OpenAI or Gemini key (saved privately) plus a plain status line. The "no speech-to-text" message now says what to do. An old `wake_words = ["ghosthand"]` default is upgraded to `veilrig`.

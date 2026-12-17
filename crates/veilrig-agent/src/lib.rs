@@ -151,6 +151,7 @@ impl Agent {
         )
         .with_speed(speed, mouse_speed)
         .with_mode(mode)
+        .with_restore_pointer(self.config.agent.restore_pointer)
         .with_confirmer(self.confirmer.clone())
         .with_stop_flag(stop.clone());
 
