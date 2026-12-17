@@ -3,7 +3,7 @@
 use crate::http;
 use crate::sse::{self, Processor, SseEvent};
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use veilrig_core::model::*;
 use veilrig_core::{Error, Result};
@@ -86,14 +86,14 @@ pub fn build_body(req: &ModelRequest) -> Value {
     if let Some(s) = &req.system {
         body["systemInstruction"] = json!({"parts": [{"text": s}]});
     }
-    let mut gen = json!({});
+    let mut gen_cfg = json!({});
     if req.max_tokens > 0 {
-        gen["maxOutputTokens"] = json!(req.max_tokens);
+        gen_cfg["maxOutputTokens"] = json!(req.max_tokens);
     }
     if let Some(t) = req.temperature {
-        gen["temperature"] = json!(t);
+        gen_cfg["temperature"] = json!(t);
     }
-    body["generationConfig"] = gen;
+    body["generationConfig"] = gen_cfg;
     if !req.tools.is_empty() {
         let decls: Vec<Value> = req
             .tools

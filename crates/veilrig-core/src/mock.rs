@@ -301,8 +301,8 @@ mod tests {
     use crate::executor::Executor;
     use crate::overlay::{NullOverlay, OverlayItem};
     use crate::safety::SafetyPolicy;
-    use std::sync::atomic::Ordering;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     fn exec(mock: Arc<MockPlatform>, cfg: SafetyConfig, speed: SpeedProfile) -> Executor {
@@ -420,15 +420,18 @@ mod tests {
         assert!(drawn.contains(&OverlayItem::Cursor {
             at: Point::new(5, 6)
         }));
-        assert!(drawn
-            .iter()
-            .any(|d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(5, 6))));
+        assert!(
+            drawn
+                .iter()
+                .any(|d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(5, 6)))
+        );
         // Looking is still allowed, and so is waiting for nothing.
-        assert!(e
-            .execute(&Action::Screenshot { region: None })
-            .unwrap()
-            .image
-            .is_some());
+        assert!(
+            e.execute(&Action::Screenshot { region: None })
+                .unwrap()
+                .image
+                .is_some()
+        );
         assert!(e.execute(&Action::ListWindows).is_ok());
     }
 
@@ -459,12 +462,13 @@ mod tests {
         let out = e.execute(&Action::PressControl { n: 2 }).unwrap();
         assert!(out.message.unwrap().contains("would ask first"));
         assert!(f.calls().is_empty());
-        assert!(rec
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|d| matches!(d, OverlayItem::Cursor { at } if *at == Point::new(130, 20))));
+        assert!(
+            rec.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|d| matches!(d, OverlayItem::Cursor { at } if *at == Point::new(130, 20)))
+        );
     }
 
     #[test]
@@ -484,12 +488,16 @@ mod tests {
         })
         .unwrap();
         let drawn = rec.0.lock().unwrap().clone();
-        assert!(drawn
-            .iter()
-            .any(|d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(40, 50))));
-        assert!(drawn
-            .iter()
-            .any(|d| matches!(d, OverlayItem::Text { text, .. } if text == "Click here")));
+        assert!(
+            drawn.iter().any(
+                |d| matches!(d, OverlayItem::Highlight { at, .. } if *at == Point::new(40, 50))
+            )
+        );
+        assert!(
+            drawn
+                .iter()
+                .any(|d| matches!(d, OverlayItem::Text { text, .. } if text == "Click here"))
+        );
         assert!(e.execute(&Action::Screenshot { region: None }).is_ok());
         assert!(
             m.calls().is_empty(),
@@ -606,10 +614,11 @@ mod tests {
             })
             .unwrap_err();
         assert!(err.to_string().contains("Send"), "{err}");
-        assert!(m
-            .calls()
-            .iter()
-            .all(|c| !matches!(c, Call::Press(_) | Call::Button(..))));
+        assert!(
+            m.calls()
+                .iter()
+                .all(|c| !matches!(c, Call::Press(_) | Call::Button(..)))
+        );
         // A click elsewhere is untouched.
         e.execute(&Action::Click {
             x: 30,
@@ -652,20 +661,22 @@ mod tests {
         let m = form();
         let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
         e.a11y_refresh(50).unwrap();
-        assert!(e
-            .execute(&Action::SetText {
+        assert!(
+            e.execute(&Action::SetText {
                 n: 1,
                 text: "x".into()
             })
-            .is_err());
+            .is_err()
+        );
         e.execute(&Action::SetText {
             n: 3,
             text: "ann@example.com".into(),
         })
         .unwrap();
-        assert!(m
-            .calls()
-            .contains(&Call::SetText("to".into(), "ann@example.com".into())));
+        assert!(
+            m.calls()
+                .contains(&Call::SetText("to".into(), "ann@example.com".into()))
+        );
     }
 
     #[test]
@@ -807,11 +818,12 @@ mod tests {
     fn denied_key_never_reaches_platform() {
         let m = Arc::new(MockPlatform::new(10, 10));
         let e = exec(m.clone(), SafetyConfig::default(), SpeedProfile::Fastest);
-        assert!(e
-            .execute(&Action::Key {
+        assert!(
+            e.execute(&Action::Key {
                 keys: "ctrl+alt+Delete".into()
             })
-            .is_err());
+            .is_err()
+        );
         assert!(m.calls().is_empty());
     }
 
@@ -988,11 +1000,12 @@ mod tests {
         assert!(err.contains("no workspaces"), "{err}");
         // One workspace: nothing to switch to.
         m.set_desktops(0, 1);
-        assert!(e
-            .execute(&workspace("next"))
-            .unwrap_err()
-            .to_string()
-            .contains("only one"));
+        assert!(
+            e.execute(&workspace("next"))
+                .unwrap_err()
+                .to_string()
+                .contains("only one")
+        );
         // Out of range / not understood.
         m.set_desktops(0, 3);
         for bad in ["4", "0", "sideways"] {

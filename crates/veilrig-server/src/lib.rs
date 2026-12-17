@@ -8,12 +8,12 @@
 
 mod openapi;
 
-pub use openapi::{spec as openapi_spec, OPERATIONS};
+pub use openapi::{OPERATIONS, spec as openapi_spec};
 
 use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseFrame, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -28,9 +28,10 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 use veilrig_agent::{Agent, Session, StartOptions};
+use veilrig_core::Error;
 use veilrig_core::action::Action;
 use veilrig_core::api::*;
-use veilrig_core::audio::{is_noise, parse_command, Pcm, Stt, VoiceCommand};
+use veilrig_core::audio::{Pcm, Stt, VoiceCommand, is_noise, parse_command};
 use veilrig_core::config::Config;
 use veilrig_core::event::Event;
 use veilrig_core::executor::{AutoConfirm, Executor};
@@ -40,7 +41,6 @@ use veilrig_core::monitors::{self, MonitorChoice};
 use veilrig_core::overlay::Overlay;
 use veilrig_core::platform::Platform;
 use veilrig_core::safety::SafetyPolicy;
-use veilrig_core::Error;
 
 pub struct AppState {
     agent: Agent,
@@ -215,13 +215,12 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn presented_token(h: &HeaderMap) -> Option<String> {
-    if let Some(v) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(t) = v
+    if let Some(v) = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(t) = v
             .strip_prefix("Bearer ")
             .or_else(|| v.strip_prefix("bearer "))
-        {
-            return Some(t.trim().to_string());
-        }
+    {
+        return Some(t.trim().to_string());
     }
     h.get("x-api-key")
         .and_then(|v| v.to_str().ok())
@@ -369,10 +368,10 @@ async fn screen(
 ) -> ApiResult<Response> {
     let region = q.region.as_deref().map(parse_region).transpose()?;
     let jpeg = matches!(q.format.as_deref(), Some("jpeg" | "jpg"));
-    if let Some(f) = q.format.as_deref() {
-        if !matches!(f, "png" | "jpeg" | "jpg") {
-            return Err(Error::InvalidAction("format must be png or jpeg".into()).into());
-        }
+    if let Some(f) = q.format.as_deref()
+        && !matches!(f, "png" | "jpeg" | "jpg")
+    {
+        return Err(Error::InvalidAction("format must be png or jpeg".into()).into());
     }
     let ex = st.strict.clone();
     let (max_side, quality) = (q.max_side.unwrap_or(0), q.quality.unwrap_or(80));
@@ -387,15 +386,15 @@ async fn screen(
                     .await
                     .map_err(|e| Error::Other(e.to_string()))?;
             let mons = mons?;
-            if let MonitorChoice::Index(i) = choice {
-                if !mons.iter().any(|x| x.index == i) {
-                    return Err(Error::InvalidAction(format!(
-                        "there is no monitor {}; monitors: {}",
-                        i + 1,
-                        monitors::describe(&mons)
-                    ))
-                    .into());
-                }
+            if let MonitorChoice::Index(i) = choice
+                && !mons.iter().any(|x| x.index == i)
+            {
+                return Err(Error::InvalidAction(format!(
+                    "there is no monitor {}; monitors: {}",
+                    i + 1,
+                    monitors::describe(&mons)
+                ))
+                .into());
             }
             Some(match monitors::resolve(choice, &mons, pointer) {
                 Some(i) => mons
@@ -415,11 +414,7 @@ async fn screen(
     let _g = st.direct_lock.lock().await;
     let img: EncodedImage = tokio::task::spawn_blocking(move || {
         let f = ex.capture(region)?.downscale(max_side);
-        if jpeg {
-            f.to_jpeg(quality)
-        } else {
-            f.to_png()
-        }
+        if jpeg { f.to_jpeg(quality) } else { f.to_png() }
     })
     .await
     .map_err(|e| Error::Other(e.to_string()))??;

@@ -187,34 +187,42 @@ fn act_screenshot_windows_on_mock() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert!(std::fs::read(&shot)
-        .unwrap()
-        .starts_with(&[0x89, b'P', b'N', b'G']));
+    assert!(
+        std::fs::read(&shot)
+            .unwrap()
+            .starts_with(&[0x89, b'P', b'N', b'G'])
+    );
     let jpg = dir.path().join("s.jpg");
-    assert!(bin()
-        .args([
-            "--platform",
-            "mock",
-            "screenshot",
-            "--region",
-            "0,0,50,40",
-            "-o"
-        ])
-        .arg(&jpg)
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        bin()
+            .args([
+                "--platform",
+                "mock",
+                "screenshot",
+                "--region",
+                "0,0,50,40",
+                "-o"
+            ])
+            .arg(&jpg)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert!(std::fs::read(&jpg).unwrap().starts_with(&[0xFF, 0xD8]));
-    assert!(!bin()
-        .args(["--platform", "mock", "screenshot", "--region", "1,2"])
-        .status()
-        .unwrap()
-        .success());
-    assert!(bin()
-        .args(["--platform", "mock", "windows"])
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        !bin()
+            .args(["--platform", "mock", "screenshot", "--region", "1,2"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        bin()
+            .args(["--platform", "mock", "windows"])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 #[test]
@@ -222,9 +230,11 @@ fn config_commands() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("sub/config.toml");
     let run = |args: &[&str]| bin().arg("--config").arg(&cfg).args(args).output().unwrap();
-    assert!(run(&["config", "path"])
-        .stdout
-        .starts_with(cfg.to_str().unwrap().as_bytes()));
+    assert!(
+        run(&["config", "path"])
+            .stdout
+            .starts_with(cfg.to_str().unwrap().as_bytes())
+    );
     let init = run(&["config", "init"]);
     assert!(init.status.success());
     assert!(cfg.exists());
@@ -341,9 +351,11 @@ async fn serve_end_to_end_with_sdk() {
     )
     .await;
     assert!(http.contains("run_task"), "{http}");
-    assert!(reqwest_post(&format!("{url}/mcp"), "bad", "{}")
-        .await
-        .contains("unauthorized"));
+    assert!(
+        reqwest_post(&format!("{url}/mcp"), "bad", "{}")
+            .await
+            .contains("unauthorized")
+    );
     // `veilrig stop` works against it.
     let out = bin()
         .args(["stop", "--url", &url, "--token", "tok123"])
@@ -816,7 +828,9 @@ fn listen_flags_are_validated_before_the_microphone_is_touched() {
     };
     let out = run(&["--barge-in", "sideways"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--barge-in must be off, auto or always"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--barge-in must be off, auto or always")
+    );
     // --stt-local without a local server configured is an error, not a silent fallback to the cloud.
     let out = run(&["--stt-local"]);
     assert!(!out.status.success());

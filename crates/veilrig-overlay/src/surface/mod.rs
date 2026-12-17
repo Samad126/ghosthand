@@ -19,19 +19,19 @@ pub enum SurfaceEvent {
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
-pub use x11::{screen_size, Surface};
+pub use x11::{Surface, screen_size};
 
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
-pub use win32::{screen_size, Surface};
+pub use win32::{Surface, screen_size};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{run_with_main_loop, screen_size, Surface};
+pub use macos::{Surface, run_with_main_loop, screen_size};
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-pub use unsupported::{screen_size, Surface};
+pub use unsupported::{Surface, screen_size};

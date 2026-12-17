@@ -213,11 +213,11 @@ pub fn layout(src: &str, size: f32, width: f32, max_lines: usize) -> Vec<Line> {
     }
     if lines.len() > max_lines {
         lines.truncate(max_lines);
-        if let Some(last) = lines.last_mut() {
-            if let Some((w, st)) = last.words.last_mut() {
-                w.push('…');
-                let _ = st;
-            }
+        if let Some(last) = lines.last_mut()
+            && let Some((w, st)) = last.words.last_mut()
+        {
+            w.push('…');
+            let _ = st;
         }
     }
     lines

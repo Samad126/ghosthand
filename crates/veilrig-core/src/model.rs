@@ -3,8 +3,8 @@
 use crate::error::{Error, Result};
 use crate::frame::EncodedImage;
 use async_trait::async_trait;
-use futures::stream::BoxStream;
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

@@ -2,8 +2,8 @@
 //! detects double-Escape and the session hotkey (Ctrl+Space).
 
 use crate::keysource;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use veilrig_core::{Error, Result};
 

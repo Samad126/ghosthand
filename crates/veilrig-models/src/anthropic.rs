@@ -3,7 +3,7 @@
 use crate::http;
 use crate::sse::{self, Processor, SseEvent};
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use veilrig_core::model::*;
 use veilrig_core::{Error, Result};
@@ -168,7 +168,7 @@ impl Processor for State {
                 return Err(Error::model(format!(
                     "anthropic stream error: {}",
                     v["error"]["message"].as_str().unwrap_or("unknown")
-                )))
+                )));
             }
             _ => {}
         }
@@ -315,8 +315,9 @@ mod tests {
     #[test]
     fn error_event_is_error() {
         let mut s = State::default();
-        assert!(s
-            .event(ev(json!({"type":"error","error":{"message":"overloaded"}})))
-            .is_err());
+        assert!(
+            s.event(ev(json!({"type":"error","error":{"message":"overloaded"}})))
+                .is_err()
+        );
     }
 }

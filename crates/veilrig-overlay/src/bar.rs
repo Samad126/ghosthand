@@ -8,9 +8,9 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use veilrig_core::Result;
 use veilrig_core::geometry::Rect;
 use veilrig_core::overlay::Color;
-use veilrig_core::Result;
 
 pub const W: u32 = 720;
 pub const H: u32 = 48;
@@ -538,10 +538,11 @@ fn run(
                     if let Some(cb) = on_stop.lock().unwrap().as_ref() {
                         cb();
                     }
-                } else if st.mic_button() && mic_rect(st.stop).contains(p) {
-                    if let Some(cb) = on_mute.lock().unwrap().as_ref() {
-                        cb();
-                    }
+                } else if st.mic_button()
+                    && mic_rect(st.stop).contains(p)
+                    && let Some(cb) = on_mute.lock().unwrap().as_ref()
+                {
+                    cb();
                 }
             }
         }
@@ -618,11 +619,13 @@ mod tests {
         // The edge turns amber so it is noticed.
         assert_eq!(px(&pm, W / 2, 0)[..3], [210, 168, 92]);
         // A question alone is enough to show the bar.
-        assert!(BarState {
-            prompt: Some("x".into()),
-            ..Default::default()
-        }
-        .visible());
+        assert!(
+            BarState {
+                prompt: Some("x".into()),
+                ..Default::default()
+            }
+            .visible()
+        );
     }
 
     #[test]
@@ -643,21 +646,27 @@ mod tests {
         // Alone, it takes the right end; a question or an answer hides it.
         let alone = mic_rect(false);
         assert!(alone.x + alone.width as i32 <= W as i32);
-        assert!(!BarState {
-            listening: false,
-            ..s.clone()
-        }
-        .mic_button());
-        assert!(!BarState {
-            prompt: Some("Allow?".into()),
-            ..s.clone()
-        }
-        .mic_button());
-        assert!(!BarState {
-            reply: Some("Done".into()),
-            ..s
-        }
-        .mic_button());
+        assert!(
+            !BarState {
+                listening: false,
+                ..s.clone()
+            }
+            .mic_button()
+        );
+        assert!(
+            !BarState {
+                prompt: Some("Allow?".into()),
+                ..s.clone()
+            }
+            .mic_button()
+        );
+        assert!(
+            !BarState {
+                reply: Some("Done".into()),
+                ..s
+            }
+            .mic_button()
+        );
     }
 
     #[test]

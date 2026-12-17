@@ -6,11 +6,11 @@ use tiny_skia::Pixmap;
 use veilrig_core::geometry::Rect;
 use veilrig_core::{Error, Result};
 use x11rb::connection::Connection;
+use x11rb::protocol::Event;
 use x11rb::protocol::shape::{self, ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
     self, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, WindowClass,
 };
-use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 
 use super::SurfaceEvent;

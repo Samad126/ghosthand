@@ -469,7 +469,7 @@ fn parse_desktop(ws: &[Word], phrase: &str) -> Option<Vec<Action>> {
         | "make this window fullscreen" => return window(WindowOp::Fullscreen),
         "exit fullscreen" | "exit full screen" | "leave fullscreen" | "leave full screen"
         | "stop fullscreen" | "stop full screen" | "un fullscreen" | "unfullscreen" => {
-            return window(WindowOp::ExitFullscreen)
+            return window(WindowOp::ExitFullscreen);
         }
         "close window"
         | "close the window"
@@ -477,7 +477,7 @@ fn parse_desktop(ws: &[Word], phrase: &str) -> Option<Vec<Action>> {
         | "close the current window"
         | "close current window" => return window(WindowOp::Close),
         "next window" | "switch window" | "switch windows" | "change window" | "alt tab" => {
-            return Some(key("alt+Tab"))
+            return Some(key("alt+Tab"));
         }
         "previous window" | "prior window" => return Some(key("alt+shift+Tab")),
         "reopen tab"
@@ -496,7 +496,7 @@ fn parse_desktop(ws: &[Word], phrase: &str) -> Option<Vec<Action>> {
         | "resume the video" | "pause video" | "play video" => return Some(key("XF86AudioPlay")),
         "next song" | "next track" | "skip song" | "skip track" | "skip this song"
         | "skip this track" | "play next song" | "play the next song" | "next music" => {
-            return Some(key("XF86AudioNext"))
+            return Some(key("XF86AudioNext"));
         }
         "previous song"
         | "previous track"

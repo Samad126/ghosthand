@@ -177,10 +177,10 @@ impl Engine {
         let platform = veilrig_platform::default_platform().map_err(|e| e.to_string())?;
         let mut cfg = s.config.clone();
         cfg.agent.speed = s.speed;
-        if let Some(k) = &s.session_key {
-            if !k.trim().is_empty() {
-                cfg.provider.api_key = Some(k.trim().to_string());
-            }
+        if let Some(k) = &s.session_key
+            && !k.trim().is_empty()
+        {
+            cfg.provider.api_key = Some(k.trim().to_string());
         }
         let provider: Arc<dyn veilrig_core::model::ModelProvider> = if cfg.provider.kind
             == ProviderKind::Mock

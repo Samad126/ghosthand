@@ -2,16 +2,16 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tower::ServiceExt;
 use veilrig_agent::Agent;
 use veilrig_core::config::{Config, SpeedProfile};
 use veilrig_core::mock::{Call, MockPlatform};
 use veilrig_core::overlay::NullOverlay;
-use veilrig_models::mock::{ScriptedCall, Turn};
 use veilrig_models::MockProvider;
-use veilrig_server::{loopback_hosts, router, AppState, OPERATIONS};
+use veilrig_models::mock::{ScriptedCall, Turn};
+use veilrig_server::{AppState, OPERATIONS, loopback_hosts, router};
 
 const TOKEN: &str = "test-token";
 
@@ -202,10 +202,11 @@ async fn direct_actions() {
     .await;
     assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     assert_eq!(json_of(&b)["outcome"]["ok"], true);
-    assert!(f
-        .mock
-        .calls()
-        .contains(&Call::Move(veilrig_core::Point::new(5, 6))));
+    assert!(
+        f.mock
+            .calls()
+            .contains(&Call::Move(veilrig_core::Point::new(5, 6)))
+    );
 
     // Blocked chord => 403; nothing reaches the platform.
     let before = f.mock.calls().len();
@@ -361,10 +362,12 @@ async fn session_lifecycle_and_sse() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert!(h["content-type"]
-        .to_str()
-        .unwrap()
-        .starts_with("text/event-stream"));
+    assert!(
+        h["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
     let text = String::from_utf8(b).unwrap();
     for needle in [
         "event: action_started",
@@ -379,10 +382,11 @@ async fn session_lifecycle_and_sse() {
     let info = json_of(&b);
     assert_eq!(info["state"], "finished");
     assert_eq!(info["summary"], "all good");
-    assert!(f
-        .mock
-        .calls()
-        .contains(&Call::Move(veilrig_core::Point::new(3, 4))));
+    assert!(
+        f.mock
+            .calls()
+            .contains(&Call::Move(veilrig_core::Point::new(3, 4)))
+    );
 
     let (_, b, _) = call(&app, "GET", "/v1/sessions", None, true).await;
     assert_eq!(json_of(&b).as_array().unwrap().len(), 1);
@@ -629,10 +633,12 @@ async fn monitors_endpoint_and_per_monitor_screenshots() {
     );
     let (s, b, _) = call(&app, "GET", "/v1/screen?monitor=9", None, true).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert!(json_of(&b)["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("no monitor 9"));
+    assert!(
+        json_of(&b)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no monitor 9")
+    );
     assert_eq!(
         call(&app, "GET", "/v1/screen?monitor=banana", None, true)
             .await

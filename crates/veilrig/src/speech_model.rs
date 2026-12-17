@@ -1,7 +1,7 @@
 //! `veilrig speech-model list | install | remove | path`: the explicit, user-driven way models
 //! get onto this machine. Input and output are passed in so the flow is testable.
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,7 +103,9 @@ pub async fn install(
     let chosen: Vec<ModelSpec> = if ids.is_empty() {
         if !interactive {
             print_list(manifest, root, false, out)?;
-            bail!("name the model(s) to install, e.g. `veilrig speech-model install moonshine-tiny-en` (nothing is downloaded without a choice)");
+            bail!(
+                "name the model(s) to install, e.g. `veilrig speech-model install moonshine-tiny-en` (nothing is downloaded without a choice)"
+            );
         }
         writeln!(out, "Speech models (stored in {}):\n", root.display())?;
         print_list(manifest, root, true, out)?;
@@ -135,7 +137,9 @@ pub async fn install(
     // the picker always asks.
     if !(yes && !ids.is_empty()) {
         if !interactive {
-            bail!("this needs your confirmation: run it in a terminal, or pass --yes with the model ids");
+            bail!(
+                "this needs your confirmation: run it in a terminal, or pass --yes with the model ids"
+            );
         }
         let a = ask(input, out, "Download and install? [y/N] ")?;
         if !matches!(a.trim().to_lowercase().as_str(), "y" | "yes") {

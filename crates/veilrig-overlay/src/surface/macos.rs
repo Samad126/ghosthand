@@ -17,9 +17,9 @@
 
 use super::SurfaceEvent;
 use dispatch2::run_on_main;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSWindow,
     NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask,

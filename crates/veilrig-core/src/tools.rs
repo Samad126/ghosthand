@@ -4,7 +4,7 @@
 use crate::action::Action;
 use crate::error::{Error, Result};
 use crate::model::ToolSpec;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
     ToolSpec {
@@ -187,7 +187,7 @@ pub fn parse_tool_call(name: &str, input: &Value) -> Result<Action> {
         _ => {
             return Err(Error::InvalidAction(format!(
                 "tool '{name}' input must be an object"
-            )))
+            )));
         }
     };
     obj.insert("type".into(), Value::String(name.to_string()));

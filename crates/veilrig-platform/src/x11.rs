@@ -13,9 +13,9 @@ use veilrig_core::{Error, Result};
 use x11rb::connection::Connection;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    self, AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, ImageFormat, MapState,
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
-    MOTION_NOTIFY_EVENT,
+    self, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent,
+    ConnectionExt as _, EventMask, ImageFormat, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    MOTION_NOTIFY_EVENT, MapState,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -83,11 +83,7 @@ pub fn detect_monitors(conn: &RustConnection, root: u32, screen: (u32, u32)) -> 
         })
         .collect();
     let list = monitors::normalize(list);
-    if list.is_empty() {
-        whole()
-    } else {
-        list
-    }
+    if list.is_empty() { whole() } else { list }
 }
 
 /// Monitors of the display `display` (or `$DISPLAY`), using a short-lived connection.
@@ -295,18 +291,14 @@ impl X11Platform {
         match self.lookup(keysym) {
             Some((code, shift)) => {
                 let shift_code = self.lookup(0xffe1).map(|(c, _)| c);
-                if shift {
-                    if let Some(s) = shift_code {
-                        self.key_code(s, true)?;
-                    }
+                if shift && let Some(s) = shift_code {
+                    self.key_code(s, true)?;
                 }
                 let r = self
                     .key_code(code, true)
                     .and_then(|_| self.key_code(code, false));
-                if shift {
-                    if let Some(s) = shift_code {
-                        self.key_code(s, false)?;
-                    }
+                if shift && let Some(s) = shift_code {
+                    self.key_code(s, false)?;
                 }
                 r
             }

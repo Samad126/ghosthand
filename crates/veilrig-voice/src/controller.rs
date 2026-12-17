@@ -1,13 +1,13 @@
 //! Spoken control of Veilrig: utterances become tasks, steering messages or commands.
 
-use crate::tts::{announce_with, Speaker, ECHO_WINDOW};
+use crate::tts::{ECHO_WINDOW, Speaker, announce_with};
 use crate::vad::{Vad, VadConfig, VadEvent};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 use veilrig_agent::{Agent, Session, StartOptions};
 use veilrig_core::audio::{
-    echo_overlap, is_noise, parse_command_with, parse_confirm_answer, Pcm, Stt, VoiceCommand,
+    Pcm, Stt, VoiceCommand, echo_overlap, is_noise, parse_command_with, parse_confirm_answer,
 };
 use veilrig_core::config::{BargeIn, VoiceConfig};
 use veilrig_core::confirm::ConfirmBroker;
@@ -268,12 +268,11 @@ impl VoiceController {
                                     &self.cfg.approve_words,
                                     &self.cfg.deny_words,
                                 );
-                                if let Some(allow) = said {
-                                    if b.resolve(allow) {
+                                if let Some(allow) = said
+                                    && b.resolve(allow) {
                                         emit(VoiceEvent::Answered(allow));
                                         continue;
                                     }
-                                }
                             }
                             let live = session.clone().filter(|s| !s.state().is_terminal());
                             let command = parse_command_with(&text, &self.cfg.cancel_words);

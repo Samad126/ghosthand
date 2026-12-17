@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use veilrig_voice::models::{
-    self, builtin, choose, consent_text, installed, normalize_language, parse_picker, select,
-    status, Family, ModelFile, ModelSpec, Progress, Status,
+    self, Family, ModelFile, ModelSpec, Progress, Status, builtin, choose, consent_text, installed,
+    normalize_language, parse_picker, select, status,
 };
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -157,9 +157,11 @@ fn the_model_is_chosen_from_the_language() {
     let e = id(choose(&en, None, Some("az"))).unwrap_err();
     assert!(e.contains("\"az\"") && e.contains("whisper-small"), "{e}");
     // Nothing installed.
-    assert!(id(choose(&[], None, None))
-        .unwrap_err()
-        .contains("speech-model install"));
+    assert!(
+        id(choose(&[], None, None))
+            .unwrap_err()
+            .contains("speech-model install")
+    );
 
     // Pinned: must be installed and must fit the language.
     assert_eq!(
@@ -249,11 +251,12 @@ async fn install_downloads_verifies_and_marks_installed() {
             .all(|n| !n.ends_with(".part") && !n.ends_with(".tmp")),
         "{names:?}"
     );
-    assert!(seen
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|p| p.file == "w.onnx" && p.done == p.total));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.file == "w.onnx" && p.done == p.total)
+    );
 
     // Offline from here on: the server is gone, the model is still found and routed.
     drop(server);
@@ -379,12 +382,14 @@ async fn a_short_download_keeps_its_progress_and_finishes_on_the_next_run() {
     models::install(&s, root.path(), &nop).await.unwrap();
     assert_eq!(status(&s, root.path()), Status::Installed);
     // tokens.txt was complete after the first run and was not fetched again.
-    assert!(second
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .all(|r| r.url.path().ends_with("w.onnx")));
+    assert!(
+        second
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.url.path().ends_with("w.onnx"))
+    );
 }
 
 #[tokio::test]

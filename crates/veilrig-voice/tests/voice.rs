@@ -3,16 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use veilrig_agent::Agent;
-use veilrig_core::audio::{Pcm, Stt, SAMPLE_RATE};
+use veilrig_core::audio::{Pcm, SAMPLE_RATE, Stt};
 use veilrig_core::config::{Config, SpeedProfile, SttKind, VoiceConfig};
 use veilrig_core::confirm::ConfirmBroker;
 use veilrig_core::event::{Event, SessionState};
 use veilrig_core::executor::Confirmer;
 use veilrig_core::mock::MockPlatform;
 use veilrig_core::model::{ContentBlock, Role};
-use veilrig_models::mock::{ScriptedCall, Turn};
 use veilrig_models::MockProvider;
-use veilrig_voice::{build_stt, GeminiStt, MockStt, OpenAiStt, VoiceController, VoiceEvent};
+use veilrig_models::mock::{ScriptedCall, Turn};
+use veilrig_voice::{GeminiStt, MockStt, OpenAiStt, VoiceController, VoiceEvent, build_stt};
 use wiremock::matchers::{header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -99,14 +99,16 @@ async fn an_utterance_becomes_a_task() {
     assert_eq!(s.wait().await.state, SessionState::Finished);
     assert!(ev.contains(&VoiceEvent::SpeechStart));
     assert!(ev.contains(&VoiceEvent::Transcript("search for cheap flights".into())));
-    assert!(ev
-        .iter()
-        .any(|e| matches!(e, VoiceEvent::SessionStarted { early: false, .. })));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, VoiceEvent::SessionStarted { early: false, .. }))
+    );
     let first = &provider.requests()[0].messages[0];
-    assert!(first
-        .content
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Text { text } if text == "search for cheap flights")));
+    assert!(
+        first.content.iter().any(
+            |b| matches!(b, ContentBlock::Text { text } if text == "search for cheap flights")
+        )
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -212,9 +214,10 @@ async fn start_while_speaking_begins_before_the_sentence_ends() {
         started[0],
         VoiceEvent::SessionStarted { early: true, .. }
     ));
-    assert!(ev
-        .iter()
-        .any(|e| matches!(e, VoiceEvent::Partial(p) if p == "open the calculator app")));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, VoiceEvent::Partial(p) if p == "open the calculator app"))
+    );
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(10), s.wait())
             .await
@@ -224,10 +227,12 @@ async fn start_while_speaking_begins_before_the_sentence_ends() {
     );
     // The task was the partial text; the full sentence arrived as a correction before the next turn.
     let reqs = provider.requests();
-    assert!(reqs[0].messages[0]
-        .content
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Text { text } if text == "open the calculator app")));
+    assert!(
+        reqs[0].messages[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text == "open the calculator app"))
+    );
     let later: String = reqs
         .last()
         .unwrap()
@@ -345,13 +350,15 @@ async fn stt_http_backends() {
 
     let reqs = server.received_requests().await.unwrap();
     let body = String::from_utf8_lossy(&reqs[0].body).into_owned();
-    assert!(reqs[0]
-        .headers
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("multipart/form-data"));
+    assert!(
+        reqs[0]
+            .headers
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/form-data")
+    );
     assert!(
         body.contains("whisper-1") && body.contains("RIFF") && body.contains("name=\"language\"")
     );
@@ -388,16 +395,20 @@ fn stt_factory() {
         ..none.clone()
     };
     assert!(build_stt(&local).is_ok());
-    assert!(build_stt(&VoiceConfig {
-        stt: SttKind::Gemini,
-        ..none.clone()
-    })
-    .is_err());
-    assert!(build_stt(&VoiceConfig {
-        stt: SttKind::Mock,
-        ..none
-    })
-    .is_ok());
+    assert!(
+        build_stt(&VoiceConfig {
+            stt: SttKind::Gemini,
+            ..none.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        build_stt(&VoiceConfig {
+            stt: SttKind::Mock,
+            ..none
+        })
+        .is_ok()
+    );
 }
 
 fn tiny_pcm() -> Pcm {
@@ -516,9 +527,11 @@ fn local_only_configuration_errors_are_clear() {
             .unwrap()
             .contains("IP address")
     );
-    assert!(cfg(&|c| c.stt = SttKind::Gemini)
-        .unwrap()
-        .contains("remote"));
+    assert!(
+        cfg(&|c| c.stt = SttKind::Gemini)
+            .unwrap()
+            .contains("remote")
+    );
     assert!(cfg(&|c| c.base_url = Some("http://127.0.0.1:8178/v1".into())).is_none());
 }
 
@@ -549,7 +562,7 @@ async fn local_only_speech_endpoint_is_checked_the_same_way() {
 // ---- duplex voice -------------------------------------------------------------------------
 
 use veilrig_core::config::BargeIn;
-use veilrig_voice::{announce_with, MockTts, Speaker};
+use veilrig_voice::{MockTts, Speaker, announce_with};
 
 /// Speaks for a fixed time, like real playback, and remembers what it said.
 struct SlowTts {
@@ -632,10 +645,12 @@ async fn talking_over_a_spoken_reply_interrupts_it_and_becomes_the_next_request(
     );
     let s = s.expect("what the user said while interrupting is a request");
     assert_eq!(s.wait().await.state, SessionState::Finished);
-    assert!(provider.requests()[0].messages[0]
-        .content
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Text { text } if text == "take the cheapest one")));
+    assert!(
+        provider.requests()[0].messages[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text == "take the cheapest one"))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -802,8 +817,8 @@ async fn narration_speaks_sentences_while_the_model_writes_and_does_not_repeat_t
         announce_with(&speaker, &s, narrate);
         s.wait().await;
         tokio::time::sleep(Duration::from_millis(150)).await;
-        let v = log.lock().unwrap().clone();
-        v
+
+        log.lock().unwrap().clone()
     };
     assert_eq!(said(false).await, vec!["All set, the result is 391."]);
     assert_eq!(
@@ -974,14 +989,17 @@ async fn the_decision_model_overrules_the_rules_on_unclear_speech_only_through_i
     let req = &p.requests()[0];
     assert_eq!(req.tools.len(), 1);
     assert_eq!(req.tools[0].name, "answer");
-    assert!(req.messages[0]
-        .content
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(unclear))));
-    assert!(req.messages.iter().all(|m| m
-        .content
-        .iter()
-        .all(|b| !matches!(b, ContentBlock::Image { .. }))));
+    assert!(
+        req.messages[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text.contains(unclear)))
+    );
+    assert!(req.messages.iter().all(|m| {
+        m.content
+            .iter()
+            .all(|b| !matches!(b, ContentBlock::Image { .. }))
+    }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

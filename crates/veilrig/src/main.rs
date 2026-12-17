@@ -5,7 +5,7 @@ mod bench;
 mod display;
 mod setup;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use setup::*;
 use std::io::{BufRead, IsTerminal, Write};
@@ -745,7 +745,7 @@ async fn shutdown_signal(up: bool) {
     let _ = up;
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         if let Ok(mut term) = signal(SignalKind::terminate()) {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
@@ -785,7 +785,9 @@ async fn serve_instance(
     };
     let explicit_token = token.or_else(|| cfg.server.token.clone());
     if !addr.ip().is_loopback() && explicit_token.is_none() {
-        bail!("refusing to listen on {addr} without a fixed token: this API controls your computer. Pass --token (or set VEILRIG_TOKEN)");
+        bail!(
+            "refusing to listen on {addr} without a fixed token: this API controls your computer. Pass --token (or set VEILRIG_TOKEN)"
+        );
     }
     let token = explicit_token.unwrap_or_else(veilrig_server::random_token_string);
     // Bind first, so the Host allow-list (DNS-rebinding guard) is built from the real address,
@@ -797,7 +799,9 @@ async fn serve_instance(
     let platform = build_platform(common.platform)?;
     let (provider, warning) = build_model_lenient(&cfg, m);
     if let Some(w) = warning {
-        eprintln!("note: {w}\n      direct control, MCP tools and the voice endpoint still work; agent sessions will fail until a model is configured.");
+        eprintln!(
+            "note: {w}\n      direct control, MCP tools and the voice endpoint still work; agent sessions will fail until a model is configured."
+        );
     }
     let screen = build_overlay(&cfg, common.platform);
     // Someone must be able to answer a question: the bar's buttons or the microphone. With neither
@@ -1063,14 +1067,14 @@ fn cmd_screenshot(
             use veilrig_core::monitors as mon;
             let choice: mon::MonitorChoice = m.parse().map_err(|e: String| anyhow!(e))?;
             let mons = ex.platform().monitors().map_err(|e| anyhow!("{e}"))?;
-            if let mon::MonitorChoice::Index(i) = choice {
-                if !mons.iter().any(|x| x.index == i) {
-                    bail!(
-                        "there is no monitor {}; monitors: {}",
-                        i + 1,
-                        mon::describe(&mons)
-                    );
-                }
+            if let mon::MonitorChoice::Index(i) = choice
+                && !mons.iter().any(|x| x.index == i)
+            {
+                bail!(
+                    "there is no monitor {}; monitors: {}",
+                    i + 1,
+                    mon::describe(&mons)
+                );
             }
             let pointer = ex.platform().cursor_position().ok();
             let rect = match mon::resolve(choice, &mons, pointer) {
@@ -1123,7 +1127,9 @@ fn cmd_controls(common: &CommonOpts) -> Result<ExitCode> {
     let ex = direct_executor(common, false)?;
     let cfg = Config::load_or_default(common.config.as_deref()).map_err(|e| anyhow!("{e}"))?;
     if !ex.platform().a11y_available() {
-        eprintln!("accessibility controls are not available here (needs the AT-SPI bus, and a build with the `atspi` feature)");
+        eprintln!(
+            "accessibility controls are not available here (needs the AT-SPI bus, and a build with the `atspi` feature)"
+        );
         return Ok(ExitCode::from(1));
     }
     let nodes = ex
@@ -1322,7 +1328,9 @@ async fn cmd_stop(
         (Some(u), Some(t)) => (u, t),
         (None, None) => match instance::discover(&instance::default_dir()) {
             Some(s) => (s.url, s.token),
-            None => bail!("no veilrig instance is running; start one with `veilrig up`, or pass --url and --token for a `serve`"),
+            None => bail!(
+                "no veilrig instance is running; start one with `veilrig up`, or pass --url and --token for a `serve`"
+            ),
         },
         _ => bail!("pass both --url and --token, or neither to find `veilrig up`"),
     };

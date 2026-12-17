@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::path::Path;
 use veilrig_cli::speech_model as sm;
-use veilrig_voice::models::{status, Family, ModelFile, ModelSpec, Status};
+use veilrig_voice::models::{Family, ModelFile, ModelSpec, Status, status};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

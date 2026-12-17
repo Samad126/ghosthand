@@ -1,6 +1,6 @@
 //! Hand-maintained OpenAPI 3.1 description of the API (verified against the router in tests).
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// (method, path) of every operation; the router test iterates this list.
 pub const OPERATIONS: &[(&str, &str)] = &[

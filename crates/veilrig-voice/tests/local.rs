@@ -4,14 +4,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use veilrig_core::audio::{Pcm, Stt};
 use veilrig_core::config::{SttKind, VoiceConfig};
 use veilrig_core::{Error, Result};
 use veilrig_voice::local::{Loader, MAX_SECONDS};
-use veilrig_voice::models::{builtin, ModelSpec};
-use veilrig_voice::{build_stt_using, LocalStt, Recognizer};
+use veilrig_voice::models::{ModelSpec, builtin};
+use veilrig_voice::{LocalStt, Recognizer, build_stt_using};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

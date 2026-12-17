@@ -165,8 +165,7 @@ const BUILTIN: &[Entry] = &[
         revision: "2ca6ff69fc878651b770880507669577ac41c2ff",
         licence: "MIT",
         licence_url: "https://github.com/openai/whisper/blob/main/LICENSE",
-        note:
-            "Best quality for languages other than English (such as Azerbaijani), large download.",
+        note: "Best quality for languages other than English (such as Azerbaijani), large download.",
         files: &[
             (
                 "turbo-encoder.int8.onnx",

@@ -10,8 +10,8 @@
 //! ```
 
 use bytes::Bytes;
-use futures::stream::{BoxStream, Stream, StreamExt};
 use futures::SinkExt;
+use futures::stream::{BoxStream, Stream, StreamExt};
 use reqwest::{Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
