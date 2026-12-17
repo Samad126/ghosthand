@@ -271,9 +271,10 @@ mod tests {
             "the screen changed"
         );
         // Only the sample of the same area is handed out, and only while it is fresh.
-        assert!(s
-            .fresh(Rect::new(0, 0, 10, 10), Duration::from_secs(5))
-            .is_none());
+        assert!(
+            s.fresh(Rect::new(0, 0, 10, 10), Duration::from_secs(5))
+                .is_none()
+        );
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(s.fresh(view, Duration::from_nanos(1)).is_none());
     }

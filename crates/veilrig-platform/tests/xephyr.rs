@@ -9,8 +9,8 @@ use veilrig_core::geometry::{Point, Rect};
 use veilrig_core::platform::Platform;
 use veilrig_platform::x11::X11Platform;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -179,9 +179,10 @@ fn x11_end_to_end() {
 
     // windows (no WM: falls back to viewable top-levels)
     let wins = p.list_windows().unwrap();
-    assert!(wins
-        .iter()
-        .any(|w| w.rect.width == 640 && w.rect.height == 480));
+    assert!(
+        wins.iter()
+            .any(|w| w.rect.width == 640 && w.rect.height == 480)
+    );
 
     // clipboard
     p.clipboard_set("veilrig ✓").unwrap();
@@ -218,9 +219,9 @@ fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
 
 #[test]
 fn the_hotkey_fires_once_per_exact_press_on_real_x11() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use veilrig_platform::watch::{spawn_hotkey, Chord};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use veilrig_platform::watch::{Chord, spawn_hotkey};
     let Some(server) = start(91) else {
         eprintln!("Xephyr not available; skipping");
         return;
@@ -264,7 +265,7 @@ fn the_hotkey_fires_once_per_exact_press_on_real_x11() {
 
 #[test]
 fn a_hotkey_on_a_key_the_layout_lacks_is_an_error_not_a_silent_failure() {
-    use veilrig_platform::watch::{spawn_hotkey, Chord};
+    use veilrig_platform::watch::{Chord, spawn_hotkey};
     let Some(server) = start(90) else {
         eprintln!("Xephyr not available; skipping");
         return;

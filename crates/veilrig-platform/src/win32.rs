@@ -16,39 +16,39 @@ use veilrig_core::geometry::{Point, Rect, ScreenInfo};
 use veilrig_core::monitors::{self, MonitorInfo};
 use veilrig_core::platform::{Platform, WindowInfo};
 use veilrig_core::{Error, Result};
-use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, ReleaseDC, SelectObject, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, SRCCOPY,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+    GetDIBits, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, MONITORINFO, MONITORINFOEXW, ReleaseDC,
+    SRCCOPY, SelectObject,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
-    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT, VkKeyScanW,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+    EnumWindows, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, GWL_EXSTYLE,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    IsWindow, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 fn werr(e: impl std::fmt::Display) -> Error {
     Error::platform(e)
@@ -278,9 +278,11 @@ impl WindowsPlatform {
 }
 
 unsafe extern "system" fn collect_window(h: HWND, lparam: LPARAM) -> BOOL {
-    let list = &mut *(lparam.0 as *mut Vec<HWND>);
-    list.push(h);
-    BOOL(1)
+    unsafe {
+        let list = &mut *(lparam.0 as *mut Vec<HWND>);
+        list.push(h);
+        BOOL(1)
+    }
 }
 
 unsafe extern "system" fn collect_monitor(
@@ -289,9 +291,11 @@ unsafe extern "system" fn collect_monitor(
     _r: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
-    let list = &mut *(lparam.0 as *mut Vec<HMONITOR>);
-    list.push(m);
-    BOOL(1)
+    unsafe {
+        let list = &mut *(lparam.0 as *mut Vec<HMONITOR>);
+        list.push(m);
+        BOOL(1)
+    }
 }
 
 /// Where each Start-menu shortcut lives, for `launch_app`.
@@ -318,10 +322,10 @@ fn collect_shortcuts(dir: &Path, depth: u32, out: &mut Vec<(String, PathBuf)>) {
             if depth < 4 {
                 collect_shortcuts(&p, depth + 1, out);
             }
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
-            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                out.push((stem.to_string(), p.clone()));
-            }
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+            && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+        {
+            out.push((stem.to_string(), p.clone()));
         }
     }
 }

@@ -2,19 +2,19 @@
 #![cfg(target_os = "linux")]
 
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use veilrig_core::action::MouseButton;
 use veilrig_core::geometry::{Point, Rect};
 use veilrig_core::overlay::{Color, Overlay, OverlayItem};
 use veilrig_core::platform::Platform;
-use veilrig_overlay::bar;
 use veilrig_overlay::X11Overlay;
+use veilrig_overlay::bar;
 use veilrig_platform::x11::X11Platform;
 use x11rb::connection::Connection;
-use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
+use x11rb::protocol::xproto::*;
 use x11rb::rust_connection::RustConnection;
 
 const SW: u32 = 1024;

@@ -36,13 +36,13 @@ use veilrig_core::{Error, Result};
 
 // Permission and Accessibility entry points that the generated bindings do not cover.
 #[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXUIElementCreateApplication(pid: i32) -> *mut core::ffi::c_void;
     fn AXUIElementCopyAttributeValue(
@@ -59,7 +59,7 @@ extern "C" {
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CFRelease(cf: *const core::ffi::c_void);
 }
 

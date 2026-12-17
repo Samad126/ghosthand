@@ -1,7 +1,7 @@
 //! Mapping between the (downscaled) screenshot the model sees and real screen pixels.
 
-use veilrig_core::geometry::Rect;
 use veilrig_core::Action;
+use veilrig_core::geometry::Rect;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Scale {

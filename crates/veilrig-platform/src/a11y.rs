@@ -17,8 +17,8 @@ use atspi::proxy::action::ActionProxy;
 use atspi::proxy::bus::BusProxy;
 use atspi::proxy::component::ComponentProxy;
 use atspi::proxy::editable_text::EditableTextProxy;
-use atspi::zbus::proxy::CacheProperties;
 use atspi::zbus::Connection;
+use atspi::zbus::proxy::CacheProperties;
 use atspi::{CoordType, ObjectRefOwned, Role, State};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -238,25 +238,24 @@ async fn snapshot(conn: Arc<Connection>, limit: usize) -> Result<Vec<A11yNode>> 
         let kind = kind_of(role, state.contains(State::Editable));
         if kind != Kind::Skip
             && (state.contains(State::Enabled) || state.contains(State::Sensitive))
+            && let (Ok(name), Some(rect)) = (acc.name().await, extents(c, &acc).await)
         {
-            if let (Ok(name), Some(rect)) = (acc.name().await, extents(c, &acc).await) {
-                out.push(A11yNode {
-                    handle: encode_handle(obj.name_as_str().unwrap_or_default(), obj.path_as_str()),
-                    role: role_label(role),
-                    name: name.trim().to_string(),
-                    rect,
-                    editable: kind == Kind::Edit,
-                    sensitive: false,
-                });
-            }
+            out.push(A11yNode {
+                handle: encode_handle(obj.name_as_str().unwrap_or_default(), obj.path_as_str()),
+                role: role_label(role),
+                name: name.trim().to_string(),
+                rect,
+                editable: kind == Kind::Edit,
+                sensitive: false,
+            });
         }
-        if depth < MAX_DEPTH {
-            if let Ok(kids) = acc.get_children().await {
-                // Reversed, so the stack pops them in reading order.
-                for k in kids.into_iter().rev() {
-                    if !k.is_null() {
-                        stack.push((k, depth + 1));
-                    }
+        if depth < MAX_DEPTH
+            && let Ok(kids) = acc.get_children().await
+        {
+            // Reversed, so the stack pops them in reading order.
+            for k in kids.into_iter().rev() {
+                if !k.is_null() {
+                    stack.push((k, depth + 1));
                 }
             }
         }

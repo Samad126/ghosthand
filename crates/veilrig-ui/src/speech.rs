@@ -301,14 +301,18 @@ mod tests {
         // An installed model is never downloaded again, even if ticked.
         let mut some = none.clone();
         some[0] = Status::Installed;
-        assert!(!to_install(&m, &some, &picked)
-            .iter()
-            .any(|x| x.id == m[0].id));
+        assert!(
+            !to_install(&m, &some, &picked)
+                .iter()
+                .any(|x| x.id == m[0].id)
+        );
         // A partial one is resumed.
         some[1] = Status::Partial;
-        assert!(to_install(&m, &some, &picked)
-            .iter()
-            .any(|x| x.id == m[1].id));
+        assert!(
+            to_install(&m, &some, &picked)
+                .iter()
+                .any(|x| x.id == m[1].id)
+        );
         // Nothing ticked: nothing to do, so nothing is ever fetched.
         assert!(to_install(&m, &none, &BTreeSet::new()).is_empty());
     }

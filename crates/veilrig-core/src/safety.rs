@@ -1,6 +1,6 @@
 //! Safety policy: what Veilrig refuses or asks about before touching the machine.
 
-use crate::a11y::{matching_phrase, A11yNode};
+use crate::a11y::{A11yNode, matching_phrase};
 use crate::action::Action;
 use crate::config::SafetyConfig;
 use crate::platform::WindowInfo;

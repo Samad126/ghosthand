@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::ServiceExt;
@@ -9,9 +9,9 @@ use veilrig_agent::Agent;
 use veilrig_core::config::{Config, SpeedProfile};
 use veilrig_core::mock::{Call, MockPlatform};
 use veilrig_core::overlay::NullOverlay;
-use veilrig_mcp::{http_router, serve_io, McpServer};
-use veilrig_models::mock::{ScriptedCall, Turn};
+use veilrig_mcp::{McpServer, http_router, serve_io};
 use veilrig_models::MockProvider;
+use veilrig_models::mock::{ScriptedCall, Turn};
 
 fn server(screen: (u32, u32), turns: Vec<Turn>) -> (Arc<McpServer>, Arc<MockPlatform>) {
     let mock = Arc::new(MockPlatform::new(screen.0, screen.1));
@@ -42,10 +42,11 @@ async fn handshake_and_tool_listing() {
     let r = rpc(&s, "initialize", json!({"protocolVersion": "1999-01-01"})).await;
     assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
     // Notifications get no reply.
-    assert!(s
-        .handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
-        .await
-        .is_none());
+    assert!(
+        s.handle(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await
+            .is_none()
+    );
     assert_eq!(rpc(&s, "ping", json!({})).await["result"], json!({}));
 
     let list = rpc(&s, "tools/list", json!({})).await;
@@ -85,23 +86,28 @@ async fn screenshot_scaling_and_actions() {
     assert_eq!(shot["isError"], false);
     assert_eq!(shot["content"][1]["type"], "image");
     assert_eq!(shot["content"][1]["mimeType"], "image/jpeg");
-    assert!(shot["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .starts_with("1280x720"));
+    assert!(
+        shot["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("1280x720")
+    );
     // Coordinates now refer to the 1280x720 screenshot.
     let r = tool(&s, "click", json!({"x": 100, "y": 50})).await;
     assert_eq!(r["isError"], false);
-    assert!(mock
-        .calls()
-        .contains(&Call::Move(veilrig_core::Point::new(200, 100))));
+    assert!(
+        mock.calls()
+            .contains(&Call::Move(veilrig_core::Point::new(200, 100)))
+    );
     // Safety policy applies to MCP callers too.
     let r = tool(&s, "key", json!({"keys": "ctrl+alt+delete"})).await;
     assert_eq!(r["isError"], true);
-    assert!(r["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("blocked"));
+    assert!(
+        r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("blocked")
+    );
     assert_eq!(
         tool(&s, "click", json!({"x": "bad"})).await["isError"],
         true
@@ -150,10 +156,12 @@ async fn run_task_and_session_tools() {
     assert_eq!(body["summary"], "clicked");
     let id = body["session"].as_str().unwrap();
     let st = tool(&s, "session_status", json!({"id": id})).await;
-    assert!(st["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("clicked"));
+    assert!(
+        st["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("clicked")
+    );
     assert_eq!(
         tool(&s, "session_status", json!({"id": "nope"})).await["isError"],
         true
@@ -301,22 +309,26 @@ async fn multi_monitor_screenshots_clicks_and_focus() {
     );
     // (10,20) on monitor 2 is the desktop point (1010,20)
     tool(&s, "click", json!({"x": 10, "y": 20})).await;
-    assert!(mock
-        .calls()
-        .contains(&Call::Move(veilrig_core::Point::new(1010, 20))));
+    assert!(
+        mock.calls()
+            .contains(&Call::Move(veilrig_core::Point::new(1010, 20)))
+    );
 
     // switch to monitor 1: fresh screenshot, and clicks follow
     let f = tool(&s, "focus_monitor", json!({"index": 1})).await;
     assert_eq!(f["isError"], false);
     assert_eq!(f["content"][1]["type"], "image");
-    assert!(f["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("now viewing monitor 1"));
+    assert!(
+        f["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("now viewing monitor 1")
+    );
     tool(&s, "click", json!({"x": 30, "y": 40})).await;
-    assert!(mock
-        .calls()
-        .contains(&Call::Move(veilrig_core::Point::new(30, 40))));
+    assert!(
+        mock.calls()
+            .contains(&Call::Move(veilrig_core::Point::new(30, 40)))
+    );
     assert_eq!(
         tool(&s, "focus_monitor", json!({"index": 5})).await["isError"],
         true

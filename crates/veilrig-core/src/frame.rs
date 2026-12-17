@@ -2,8 +2,8 @@
 
 use crate::error::{Error, Result};
 use crate::geometry::Rect;
-use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, ImageEncoder};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
 use serde::{Deserialize, Serialize};
 
 /// A raw RGBA frame (origin top-left, 4 bytes per pixel).
@@ -368,17 +368,19 @@ mod tests {
     #[test]
     fn encodes() {
         let f = Frame::solid(8, 8, [10, 20, 30, 255]);
-        assert!(f
-            .to_png()
-            .unwrap()
-            .bytes()
-            .unwrap()
-            .starts_with(&[0x89, b'P']));
-        assert!(f
-            .to_jpeg(80)
-            .unwrap()
-            .bytes()
-            .unwrap()
-            .starts_with(&[0xFF, 0xD8]));
+        assert!(
+            f.to_png()
+                .unwrap()
+                .bytes()
+                .unwrap()
+                .starts_with(&[0x89, b'P'])
+        );
+        assert!(
+            f.to_jpeg(80)
+                .unwrap()
+                .bytes()
+                .unwrap()
+                .starts_with(&[0xFF, 0xD8])
+        );
     }
 }

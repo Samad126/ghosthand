@@ -511,10 +511,12 @@ mod tests {
         if release(&server, "v0.0.1", b"x", &hash).await.is_none() {
             return;
         }
-        assert!(check_at(Some(&server.uri()), Product::Cli)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            check_at(Some(&server.uri()), Product::Cli)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -525,9 +527,11 @@ mod tests {
             .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
-        assert!(check_at(Some(&server.uri()), Product::Cli)
-            .await
-            .unwrap()
-            .is_none());
+        assert!(
+            check_at(Some(&server.uri()), Product::Cli)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

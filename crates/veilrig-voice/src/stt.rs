@@ -3,8 +3,8 @@
 use crate::local::{Loader, LocalStt};
 use crate::models;
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD, Engine};
-use serde_json::{json, Value};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use veilrig_core::audio::{Pcm, Stt};

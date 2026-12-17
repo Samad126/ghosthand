@@ -6,9 +6,9 @@ use crate::surface::Surface;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use veilrig_core::Result;
 use veilrig_core::geometry::Point;
 use veilrig_core::overlay::Color;
-use veilrig_core::Result;
 
 pub const W: u32 = 176;
 pub const H: u32 = 100;

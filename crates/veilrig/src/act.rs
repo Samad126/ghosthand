@@ -1,6 +1,6 @@
 //! `veilrig act ...`: build an [`Action`] from JSON or a compact shorthand.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use veilrig_core::action::{Action, MouseButton, WindowOp};
 
 fn int(s: &str, what: &str) -> Result<i32> {
@@ -35,16 +35,34 @@ pub fn parse(args: &[String]) -> Result<Action> {
                 Some("middle") => MouseButton::Middle,
                 Some(other) => bail!("unknown button '{other}'"),
             };
-            let count = rest.get(3).map(|c| int(c, "count")).transpose()?.unwrap_or(1).clamp(1, 3) as u32;
-            Action::Click { x: int(&rest[0], "x")?, y: int(&rest[1], "y")?, button, count }
+            let count = rest
+                .get(3)
+                .map(|c| int(c, "count"))
+                .transpose()?
+                .unwrap_or(1)
+                .clamp(1, 3) as u32;
+            Action::Click {
+                x: int(&rest[0], "x")?,
+                y: int(&rest[1], "y")?,
+                button,
+                count,
+            }
         }
         "double-click" | "doubleclick" => {
             need(2, "double-click X Y")?;
-            Action::Click { x: int(&rest[0], "x")?, y: int(&rest[1], "y")?, button: MouseButton::Left, count: 2 }
+            Action::Click {
+                x: int(&rest[0], "x")?,
+                y: int(&rest[1], "y")?,
+                button: MouseButton::Left,
+                count: 2,
+            }
         }
         "move" => {
             need(2, "move X Y")?;
-            Action::MouseMove { x: int(&rest[0], "x")?, y: int(&rest[1], "y")? }
+            Action::MouseMove {
+                x: int(&rest[0], "x")?,
+                y: int(&rest[1], "y")?,
+            }
         }
         "drag" => {
             need(4, "drag X1 Y1 X2 Y2")?;
@@ -66,37 +84,56 @@ pub fn parse(args: &[String]) -> Result<Action> {
         }
         "type" => {
             need(1, "type TEXT...")?;
-            Action::Type { text: rest.join(" ") }
+            Action::Type {
+                text: rest.join(" "),
+            }
         }
         "key" => {
             need(1, "key CHORD")?;
-            Action::Key { keys: rest[0].clone() }
+            Action::Key {
+                keys: rest[0].clone(),
+            }
         }
         "wait" => {
             need(1, "wait MS")?;
-            Action::Wait { ms: rest[0].parse().context("ms must be a non-negative integer")? }
+            Action::Wait {
+                ms: rest[0]
+                    .parse()
+                    .context("ms must be a non-negative integer")?,
+            }
         }
         "url" | "open-url" => {
             need(1, "url URL")?;
-            Action::OpenUrl { url: rest[0].clone() }
+            Action::OpenUrl {
+                url: rest[0].clone(),
+            }
         }
         "focus" => {
             need(1, "focus WINDOW_ID")?;
-            Action::FocusWindow { id: rest[0].parse().context("window id must be an integer")? }
+            Action::FocusWindow {
+                id: rest[0].parse().context("window id must be an integer")?,
+            }
         }
         "clipboard" => {
             if rest.is_empty() {
                 Action::ClipboardGet
             } else {
-                Action::ClipboardSet { text: rest.join(" ") }
+                Action::ClipboardSet {
+                    text: rest.join(" "),
+                }
             }
         }
         "workspace" | "desktop" => {
             need(1, "workspace next|previous|N")?;
-            Action::Workspace { to: rest[0].clone() }
+            Action::Workspace {
+                to: rest[0].clone(),
+            }
         }
         "window" => {
-            need(1, "window focus TITLE | minimize | maximize | restore | fullscreen | exit-fullscreen | show-desktop | close")?;
+            need(
+                1,
+                "window focus TITLE | minimize | maximize | restore | fullscreen | exit-fullscreen | show-desktop | close",
+            )?;
             let op = match rest[0].to_lowercase().replace('-', "_").as_str() {
                 "focus" => WindowOp::Focus,
                 "minimize" | "minimise" => WindowOp::Minimize,
@@ -113,7 +150,9 @@ pub fn parse(args: &[String]) -> Result<Action> {
         }
         "windows" => Action::ListWindows,
         "cursor" => Action::CursorPosition,
-        other => bail!("unknown action '{other}' (try: click, move, drag, scroll, type, key, wait, url, focus, clipboard, windows, workspace, window, cursor, or a JSON object)"),
+        other => bail!(
+            "unknown action '{other}' (try: click, move, drag, scroll, type, key, wait, url, focus, clipboard, windows, workspace, window, cursor, or a JSON object)"
+        ),
     })
 }
 

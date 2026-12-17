@@ -666,10 +666,11 @@ mod tests {
         assert!(b.push("p. Then typ").iter().eq(["Opening the app."].iter()));
         assert!(b.push("ing the number").is_empty());
         // The end of the buffer is not a boundary until something follows it: "3." may be "3.5".
-        assert!(b
-            .push(". Done.")
-            .iter()
-            .eq(["Then typing the number."].iter()));
+        assert!(
+            b.push(". Done.")
+                .iter()
+                .eq(["Then typing the number."].iter())
+        );
         assert_eq!(b.finish(), ["Done."]);
         assert!(b.finish().is_empty());
         // Several sentences in one delta.
@@ -767,13 +768,17 @@ mod tests {
 
     #[tokio::test]
     async fn command_tts_runs_program() {
-        assert!(CommandTts::new(vec!["true".into()])
-            .speak("x")
-            .await
-            .is_ok());
-        assert!(CommandTts::new(vec!["false".into()])
-            .speak("x")
-            .await
-            .is_err());
+        assert!(
+            CommandTts::new(vec!["true".into()])
+                .speak("x")
+                .await
+                .is_ok()
+        );
+        assert!(
+            CommandTts::new(vec!["false".into()])
+                .speak("x")
+                .await
+                .is_err()
+        );
     }
 }

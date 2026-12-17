@@ -174,13 +174,15 @@ mod tests {
             primary: false,
         }]);
         assert!(none_primary[0].primary);
-        assert!(normalize(vec![MonitorInfo {
-            index: 0,
-            name: "z".into(),
-            rect: Rect::new(0, 0, 0, 0),
-            primary: false
-        }])
-        .is_empty());
+        assert!(
+            normalize(vec![MonitorInfo {
+                index: 0,
+                name: "z".into(),
+                rect: Rect::new(0, 0, 0, 0),
+                primary: false
+            }])
+            .is_empty()
+        );
     }
 
     #[test]

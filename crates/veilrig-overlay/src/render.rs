@@ -1,7 +1,7 @@
 //! Software rendering of overlay items (tiny-skia) and conversion to X11 formats.
 //! Pure functions — unit-testable without a display.
 
-use font8x8::{UnicodeFonts, BASIC_FONTS, LATIN_FONTS};
+use font8x8::{BASIC_FONTS, LATIN_FONTS, UnicodeFonts};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use veilrig_core::geometry::{Point, Rect};
 use veilrig_core::overlay::{Color, OverlayItem};

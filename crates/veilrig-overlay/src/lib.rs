@@ -15,7 +15,7 @@ pub mod md;
 pub mod render;
 pub mod surface;
 
-use render::{render as render_scene, Scene};
+use render::{Scene, render as render_scene};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};

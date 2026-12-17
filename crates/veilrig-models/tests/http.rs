@@ -115,7 +115,9 @@ impl Respond for FlakyThenOk {
         if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
             ResponseTemplate::new(503).set_body_string("busy")
         } else {
-            sse("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            sse(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            )
         }
     }
 }
@@ -163,9 +165,11 @@ async fn factory_requires_keys_except_local_openai() {
         ..Default::default()
     };
     assert!(veilrig_models::build_provider(&local).is_ok());
-    assert!(veilrig_models::build_provider(&ProviderConfig {
-        kind: ProviderKind::Mock,
-        ..Default::default()
-    })
-    .is_ok());
+    assert!(
+        veilrig_models::build_provider(&ProviderConfig {
+            kind: ProviderKind::Mock,
+            ..Default::default()
+        })
+        .is_ok()
+    );
 }

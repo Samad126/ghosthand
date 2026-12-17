@@ -4,7 +4,7 @@
 use crate::http;
 use crate::sse::{self, Processor, SseEvent};
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use veilrig_core::model::*;
 use veilrig_core::{Error, Result};
@@ -139,12 +139,13 @@ pub fn build_body(model: &str, req: &ModelRequest) -> Value {
         body["temperature"] = json!(t);
     }
     if !req.tools.is_empty() {
-        body["tools"] = json!(req
-            .tools
-            .iter()
-            .map(|t| json!({"type": "function", "function": {
+        body["tools"] = json!(
+            req.tools
+                .iter()
+                .map(|t| json!({"type": "function", "function": {
                 "name": t.name, "description": t.description, "parameters": t.input_schema}}))
-            .collect::<Vec<_>>());
+                .collect::<Vec<_>>()
+        );
     }
     body
 }
@@ -332,10 +333,12 @@ mod tests {
             "{\"x\":1}"
         );
         assert_eq!(out[3]["content"], "ok");
-        assert!(out[5]["content"][0]["image_url"]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/jpeg;base64,"));
+        assert!(
+            out[5]["content"][0]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
     }
 
     fn ev(v: Value) -> SseEvent {

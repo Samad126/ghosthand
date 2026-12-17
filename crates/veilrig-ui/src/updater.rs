@@ -131,10 +131,10 @@ impl Updater {
             if secondary(ui, "Check for updates", !busy).clicked() {
                 self.check(ui.ctx());
             }
-            if let Some(a) = self.available() {
-                if primary(ui, &format!("Update to {} and restart", a.version), !busy).clicked() {
-                    self.install(ui.ctx());
-                }
+            if let Some(a) = self.available()
+                && primary(ui, &format!("Update to {} and restart", a.version), !busy).clicked()
+            {
+                self.install(ui.ctx());
             }
         });
         ui.add_space(6.0);

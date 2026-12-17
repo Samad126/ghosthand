@@ -23,23 +23,23 @@ use tiny_skia::Pixmap;
 use veilrig_core::geometry::Rect;
 use veilrig_core::monitors::MonitorInfo;
 use veilrig_core::{Error, Point, Result};
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
-    HBITMAP, HDC, HGDIOBJ,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
+    HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GetCursorPos,
+    GetMessageW, GetWindowLongW, HWND_TOPMOST, MA_NOACTIVATE, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOSIZE, SetTimer,
     SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
-    UpdateLayeredWindow, GWL_EXSTYLE, HWND_TOPMOST, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_NOSIZE,
-    SW_HIDE, SW_SHOWNA, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN,
+    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN,
     WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+use windows::core::{PCWSTR, w};
 
 fn we(e: impl std::fmt::Display) -> Error {
     Error::platform(e)
@@ -75,56 +75,58 @@ unsafe impl Sync for Handle {}
 const TIMER_ID: usize = 1;
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN => {
-            let x = (lp.0 & 0xffff) as i16 as i32;
-            let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
-            SHARED.with(|s| {
-                if let Some(sh) = s.borrow().as_ref() {
-                    let _ = sh.events.send(SurfaceEvent::Press(Point::new(x, y)));
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_TIMER if wp.0 == TIMER_ID => {
-            SHARED.with(|s| {
-                if let Some(sh) = s.borrow().as_ref() {
-                    let mut p = POINT::default();
-                    if GetCursorPos(&mut p).is_err() {
-                        return;
+    unsafe {
+        match msg {
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN => {
+                let x = (lp.0 & 0xffff) as i16 as i32;
+                let y = ((lp.0 >> 16) & 0xffff) as i16 as i32;
+                SHARED.with(|s| {
+                    if let Some(sh) = s.borrow().as_ref() {
+                        let _ = sh.events.send(SurfaceEvent::Press(Point::new(x, y)));
                     }
-                    let (ox, oy) = *sh.origin.lock().unwrap();
-                    let inside = sh
-                        .input
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .any(|r| r.contains(Point::new(p.x - ox, p.y - oy)));
-                    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-                    let want = if inside {
-                        ex & !WS_EX_TRANSPARENT.0
-                    } else {
-                        ex | WS_EX_TRANSPARENT.0
-                    };
-                    if want != ex {
-                        SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
+                });
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == TIMER_ID => {
+                SHARED.with(|s| {
+                    if let Some(sh) = s.borrow().as_ref() {
+                        let mut p = POINT::default();
+                        if GetCursorPos(&mut p).is_err() {
+                            return;
+                        }
+                        let (ox, oy) = *sh.origin.lock().unwrap();
+                        let inside = sh
+                            .input
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|r| r.contains(Point::new(p.x - ox, p.y - oy)));
+                        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                        let want = if inside {
+                            ex & !WS_EX_TRANSPARENT.0
+                        } else {
+                            ex | WS_EX_TRANSPARENT.0
+                        };
+                        if want != ex {
+                            SetWindowLongW(hwnd, GWL_EXSTYLE, want as i32);
+                        }
                     }
-                }
-            });
-            return LRESULT(0);
+                });
+                return LRESULT(0);
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            _ => {}
         }
-        WM_CLOSE => {
-            let _ = DestroyWindow(hwnd);
-            return LRESULT(0);
-        }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            return LRESULT(0);
-        }
-        _ => {}
+        DefWindowProcW(hwnd, msg, wp, lp)
     }
-    DefWindowProcW(hwnd, msg, wp, lp)
 }
 
 fn register_class() -> Result<PCWSTR> {

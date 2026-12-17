@@ -83,10 +83,10 @@ pub fn runtime_dir() -> PathBuf {
     if let Some(d) = env_dir("XDG_RUNTIME_DIR") {
         return d.join(APP);
     }
-    if cfg!(windows) {
-        if let Some(d) = env_dir("LOCALAPPDATA") {
-            return d.join(APP).join("run");
-        }
+    if cfg!(windows)
+        && let Some(d) = env_dir("LOCALAPPDATA")
+    {
+        return d.join(APP).join("run");
     }
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))

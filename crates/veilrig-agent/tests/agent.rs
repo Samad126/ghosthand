@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::timeout;
@@ -15,8 +15,8 @@ use veilrig_core::mock::{Call, MockPlatform};
 use veilrig_core::model::*;
 use veilrig_core::platform::Platform;
 use veilrig_core::{EncodedImage, Frame, Result};
-use veilrig_models::mock::{ScriptedCall, Turn};
 use veilrig_models::MockProvider;
+use veilrig_models::mock::{ScriptedCall, Turn};
 
 fn call(name: &str, input: serde_json::Value) -> ScriptedCall {
     ScriptedCall {
@@ -143,9 +143,10 @@ async fn runs_a_task_end_to_end() {
     );
 
     let ev = s.events();
-    assert!(ev
-        .iter()
-        .any(|e| matches!(e, Event::Thinking { text } if text.contains("Clicking"))));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Thinking { text } if text.contains("Clicking")))
+    );
     assert!(ev.iter().any(|e| matches!(e, Event::Frame { .. })));
     let started = ev
         .iter()
@@ -269,10 +270,11 @@ async fn user_message_steers_the_next_request() {
         })
         .collect();
     assert!(text.contains("User update: actually do something else"));
-    assert!(s
-        .events()
-        .iter()
-        .any(|e| matches!(e, Event::UserMessage { .. })));
+    assert!(
+        s.events()
+            .iter()
+            .any(|e| matches!(e, Event::UserMessage { .. }))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -781,7 +783,7 @@ async fn only_the_configured_number_of_screenshots_stay_in_the_conversation() {
         let mut cfg = fast_config();
         cfg.agent.keep_images = keep;
         cfg.agent.settle_max_ms = 0; // the screen changes every capture; don't wait for it
-                                     // Make every screenshot differ so each turn attaches a new one.
+        // Make every screenshot differ so each turn attaches a new one.
         let m2 = mock.clone();
         m2.set_frame_generator(|n| {
             let v = (n * 30 % 250) as u8;
@@ -846,9 +848,10 @@ async fn instant_commands_emit_events_like_any_other_action() {
             ..
         }
     )));
-    assert!(past
-        .iter()
-        .any(|e| matches!(e, Event::ActionFinished { outcome, .. } if outcome.ok)));
+    assert!(
+        past.iter()
+            .any(|e| matches!(e, Event::ActionFinished { outcome, .. } if outcome.ok))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1019,10 +1022,11 @@ async fn pressing_send_is_refused_without_confirmation_and_the_model_is_told() {
     ]));
     let s = agent(&mock, provider.clone()).start("send it", StartOptions::default());
     finish(&s).await;
-    assert!(mock
-        .calls()
-        .iter()
-        .all(|c| !matches!(c, Call::Press(_) | Call::Button(..))));
+    assert!(
+        mock.calls()
+            .iter()
+            .all(|c| !matches!(c, Call::Press(_) | Call::Button(..)))
+    );
     let reqs = provider.requests();
     let seen = reqs[1].messages.iter().map(texts).collect::<String>();
     assert!(seen.contains("not confirmed"), "{seen}");
@@ -1142,9 +1146,10 @@ async fn latency_log_records_the_six_clocks_and_never_what_was_typed() {
         rows.iter().map(|r| r.action.as_str()).collect::<Vec<_>>(),
         ["type", "wait"]
     );
-    assert!(rows
-        .iter()
-        .all(|r| r.session == s.id().to_string() && r.turn == 1));
+    assert!(
+        rows.iter()
+            .all(|r| r.session == s.id().to_string() && r.turn == 1)
+    );
     let (t, w) = (&rows[0].timings, &rows[1].timings);
     assert!(
         t.transport_ms.unwrap() >= 60,
@@ -1323,11 +1328,13 @@ async fn dry_run_plans_without_input_and_ignores_the_user_moving_the_mouse() {
         "{seen}"
     );
     assert!(seen.contains("dry-run: would type"), "{seen}");
-    assert!(inner.requests()[0]
-        .system
-        .as_deref()
-        .unwrap()
-        .contains("dry run"));
+    assert!(
+        inner.requests()[0]
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("dry run")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

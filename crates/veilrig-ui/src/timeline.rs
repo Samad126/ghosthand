@@ -135,17 +135,16 @@ impl Timeline {
                     if let Row::Action {
                         index: i, status, ..
                     } = r
+                        && i == index
                     {
-                        if i == index {
-                            *status = if outcome.ok {
-                                ActionStatus::Done
-                            } else {
-                                ActionStatus::Failed(
-                                    outcome.message.clone().unwrap_or_else(|| "failed".into()),
-                                )
-                            };
-                            break;
-                        }
+                        *status = if outcome.ok {
+                            ActionStatus::Done
+                        } else {
+                            ActionStatus::Failed(
+                                outcome.message.clone().unwrap_or_else(|| "failed".into()),
+                            )
+                        };
+                        break;
                     }
                 }
             }

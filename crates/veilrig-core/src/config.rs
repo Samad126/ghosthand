@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn azerbaijani_stop_words_stop_a_task_but_only_as_a_whole_utterance() {
-        use crate::audio::{parse_command_with, VoiceCommand};
+        use crate::audio::{VoiceCommand, parse_command_with};
         let w = VoiceConfig::default().cancel_words;
         for said in ["Dayan", "dayan!", "Dayandır.", "dur"] {
             assert_eq!(

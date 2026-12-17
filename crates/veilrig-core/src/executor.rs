@@ -1,6 +1,6 @@
 //! Turns [`Action`]s into platform calls, applying safety policy, pacing and redaction.
 
-use crate::a11y::{node_at, usable_nodes, A11yNode};
+use crate::a11y::{A11yNode, node_at, usable_nodes};
 use crate::action::{Action, ActionOutcome, MouseButton, WindowOp};
 use crate::config::{InputMode, SpeedProfile};
 use crate::error::{Error, Result};
@@ -181,14 +181,14 @@ impl Executor {
         let mut frame = self.platform.capture(region)?;
         let origin = region.map_or((0, 0), |r| (r.x.max(0), r.y.max(0)));
         let mut hidden: Vec<Rect> = self.policy.config().blackout_regions.clone();
-        if !self.policy.config().blocked_window_titles.is_empty() {
-            if let Ok(wins) = self.platform.list_windows() {
-                hidden.extend(
-                    wins.iter()
-                        .filter(|w| self.policy.is_blocked_window(w))
-                        .map(|w| w.rect),
-                );
-            }
+        if !self.policy.config().blocked_window_titles.is_empty()
+            && let Ok(wins) = self.platform.list_windows()
+        {
+            hidden.extend(
+                wins.iter()
+                    .filter(|w| self.policy.is_blocked_window(w))
+                    .map(|w| w.rect),
+            );
         }
         if !hidden.is_empty() {
             frame.redact(&hidden, origin);
@@ -212,14 +212,14 @@ impl Executor {
             .platform
             .a11y_snapshot(limit.saturating_mul(2).max(limit))?;
         let mut hidden: Vec<Rect> = self.policy.config().blackout_regions.clone();
-        if !self.policy.config().blocked_window_titles.is_empty() {
-            if let Ok(wins) = self.platform.list_windows() {
-                hidden.extend(
-                    wins.iter()
-                        .filter(|w| self.policy.is_blocked_window(w))
-                        .map(|w| w.rect),
-                );
-            }
+        if !self.policy.config().blocked_window_titles.is_empty()
+            && let Ok(wins) = self.platform.list_windows()
+        {
+            hidden.extend(
+                wins.iter()
+                    .filter(|w| self.policy.is_blocked_window(w))
+                    .map(|w| w.rect),
+            );
         }
         let nodes = usable_nodes(raw, &hidden, limit);
         *self.controls.lock().unwrap() = nodes.clone();
@@ -323,13 +323,13 @@ impl Executor {
         if self.policy.config().blocked_window_titles.is_empty() {
             return Ok(());
         }
-        if let Ok(Some(w)) = self.platform.active_window() {
-            if self.policy.is_blocked_window(&w) {
-                return Err(Error::Denied(format!(
-                    "active window '{}' is blocked",
-                    w.title
-                )));
-            }
+        if let Ok(Some(w)) = self.platform.active_window()
+            && self.policy.is_blocked_window(&w)
+        {
+            return Err(Error::Denied(format!(
+                "active window '{}' is blocked",
+                w.title
+            )));
         }
         Ok(())
     }
@@ -401,10 +401,10 @@ impl Executor {
         let dry_run = self.mode == InputMode::DryRun && action.is_mutating();
         if !dry_run {
             for v in &verdicts {
-                if let Verdict::Confirm(r) = v {
-                    if !self.confirmer.confirm_until(action, r, &self.stop) {
-                        return Err(Error::Denied(format!("not confirmed: {r}")));
-                    }
+                if let Verdict::Confirm(r) = v
+                    && !self.confirmer.confirm_until(action, r, &self.stop)
+                {
+                    return Err(Error::Denied(format!("not confirmed: {r}")));
                 }
             }
         }
@@ -534,7 +534,10 @@ impl Executor {
                 }
                 self.show_cursor(node.center());
                 self.platform.a11y_set_text(&node, text)?;
-                Ok(ActionOutcome::msg(format!("set the text of {}", node.label())))
+                Ok(ActionOutcome::msg(format!(
+                    "set the text of {}",
+                    node.label()
+                )))
             }
             Action::Point { x, y, label } => {
                 let at = Point::new(*x, *y);
@@ -576,7 +579,10 @@ impl Executor {
                     Error::InvalidAction(format!("no open window matches \"{query}\""))
                 })?;
                 self.platform.focus_window(w.id)?;
-                Ok(ActionOutcome::msg(format!("brought “{}” to the front", w.title)))
+                Ok(ActionOutcome::msg(format!(
+                    "brought “{}” to the front",
+                    w.title
+                )))
             }
             Action::Window { op, .. } => {
                 self.platform.window_op(*op)?;

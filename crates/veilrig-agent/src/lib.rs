@@ -17,8 +17,8 @@ pub use session::{Session, SessionResult};
 
 use futures::StreamExt;
 use session::{Control, Shared};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 use veilrig_core::action::{Action, ActionOutcome};
 use veilrig_core::config::{Config, InputMode, SpeedProfile};
@@ -26,7 +26,7 @@ use veilrig_core::event::{Event, SessionState};
 use veilrig_core::executor::{Confirmer, DenyUnconfirmed, Executor};
 use veilrig_core::frame::{EncodedImage, Frame};
 use veilrig_core::geometry::{Point, Rect};
-use veilrig_core::grammar::{parse_instant, InstantMemory};
+use veilrig_core::grammar::{InstantMemory, parse_instant};
 use veilrig_core::model::{
     ContentBlock, Message, ModelChunk, ModelProvider, ModelRequest, StopReason,
 };
@@ -35,7 +35,7 @@ use veilrig_core::overlay::{NullOverlay, Overlay, OverlayItem};
 use veilrig_core::platform::Platform;
 use veilrig_core::safety::SafetyPolicy;
 use veilrig_core::timing::{self, LatencyLog, LatencyRecord, Timings};
-use veilrig_core::tools::{action_tools, parse_tool_call, DEFAULT_SYSTEM_PROMPT};
+use veilrig_core::tools::{DEFAULT_SYSTEM_PROMPT, action_tools, parse_tool_call};
 use veilrig_core::{Error, Result};
 
 /// Cursor drift (pixels) between our actions that we treat as the human grabbing the mouse.
@@ -99,22 +99,22 @@ impl Agent {
     pub fn note_activity(&self) {
         let Some(s) = &self.sampler else { return };
         // Watch the area a session started now would look at.
-        if let Ok(mons) = self.platform.monitors() {
-            if !mons.is_empty() {
-                let choice = self
-                    .config
-                    .agent
-                    .monitor
-                    .parse()
-                    .unwrap_or(MonitorChoice::Pointer);
-                let pointer = self.platform.cursor_position().ok();
-                let view = match monitors::resolve(choice, &mons, pointer) {
-                    Some(i) => mons.iter().find(|m| m.index == i).map(|m| m.rect),
-                    None => None,
-                }
-                .unwrap_or_else(|| monitors::bounding(&mons));
-                s.set_view(view);
+        if let Ok(mons) = self.platform.monitors()
+            && !mons.is_empty()
+        {
+            let choice = self
+                .config
+                .agent
+                .monitor
+                .parse()
+                .unwrap_or(MonitorChoice::Pointer);
+            let pointer = self.platform.cursor_position().ok();
+            let view = match monitors::resolve(choice, &mons, pointer) {
+                Some(i) => mons.iter().find(|m| m.index == i).map(|m| m.rect),
+                None => None,
             }
+            .unwrap_or_else(|| monitors::bounding(&mons));
+            s.set_view(view);
         }
         s.note_activity();
     }
@@ -307,13 +307,14 @@ impl Runner {
         let _ = self.executor.overlay().clear();
         // The answer stays in the top bar for a few seconds, after the clear that removed the
         // "working" status. Only a finished task has one (not a stop or an error).
-        if let (SessionState::Finished, Some(text)) = (state, &summary) {
-            if self.cfg.agent.show_overlay && !text.trim().is_empty() {
-                let _ = self
-                    .executor
-                    .overlay()
-                    .draw(OverlayItem::Reply { text: text.clone() });
-            }
+        if let (SessionState::Finished, Some(text)) = (state, &summary)
+            && self.cfg.agent.show_overlay
+            && !text.trim().is_empty()
+        {
+            let _ = self
+                .executor
+                .overlay()
+                .draw(OverlayItem::Reply { text: text.clone() });
         }
         self.flush_rows(None, None);
         *self.shared.result.lock().unwrap() = Some(SessionResult {
@@ -490,10 +491,10 @@ impl Runner {
         }
         if initial {
             self.active = monitors::resolve(self.choice, &mons, pointer);
-        } else if let Some(i) = self.active {
-            if !mons.iter().any(|m| m.index == i) {
-                self.active = monitors::primary(&mons);
-            }
+        } else if let Some(i) = self.active
+            && !mons.iter().any(|m| m.index == i)
+        {
+            self.active = monitors::primary(&mons);
         }
         self.view = match self.active {
             Some(i) => mons
@@ -512,11 +513,11 @@ impl Runner {
             .or_else(|| monitors::primary(&self.monitors))
             .and_then(|i| self.monitors.iter().find(|m| m.index == i))
             .map(|m| m.rect);
-        if let Some(rect) = focus {
-            if self.shown_focus != Some(rect) {
-                self.shown_focus = Some(rect);
-                let _ = self.executor.overlay().draw(OverlayItem::Focus { rect });
-            }
+        if let Some(rect) = focus
+            && self.shown_focus != Some(rect)
+        {
+            self.shown_focus = Some(rect);
+            let _ = self.executor.overlay().draw(OverlayItem::Focus { rect });
         }
     }
 
@@ -575,7 +576,7 @@ impl Runner {
                     &id,
                     vec![ContentBlock::text(e.to_string())],
                     true,
-                ))
+                ));
             }
         };
         if let Action::Done { summary } = &action {
@@ -590,15 +591,13 @@ impl Runner {
         if real_action.is_mutating()
             && self.cfg.safety.abort_on_user_input
             && self.executor.mode() == InputMode::Drive
-        {
-            if let (Some(last), Ok(now)) = (
+            && let (Some(last), Ok(now)) = (
                 self.last_cursor,
                 self.blocking(|ex| ex.platform().cursor_position()).await,
-            ) {
-                if (now.x - last.x).abs() > TAKEOVER_PX || (now.y - last.y).abs() > TAKEOVER_PX {
-                    return ToolEnd::Abort("user took over the mouse".into());
-                }
-            }
+            )
+            && ((now.x - last.x).abs() > TAKEOVER_PX || (now.y - last.y).abs() > TAKEOVER_PX)
+        {
+            return ToolEnd::Abort("user took over the mouse".into());
         }
 
         self.shared.emit(Event::ActionStarted {
@@ -665,11 +664,11 @@ impl Runner {
                 Ok((img, _, real)) => {
                     let mut msg = format!("{}x{} screenshot", real.0, real.1);
                     // Only whole-view shots have the coordinates the list is written in.
-                    if region.is_none() {
-                        if let Some(ContentBlock::Text { text }) = self.controls_note().await {
-                            msg.push('\n');
-                            msg.push_str(&text);
-                        }
+                    if region.is_none()
+                        && let Some(ContentBlock::Text { text }) = self.controls_note().await
+                    {
+                        msg.push('\n');
+                        msg.push_str(&text);
                     }
                     Ok(ActionOutcome::msg(msg).with_image(img))
                 }
@@ -690,10 +689,10 @@ impl Runner {
         let result = result.map(|o| self.localize(&real_action, o));
         match result {
             Ok(outcome) => {
-                if real_action.is_mutating() {
-                    if let Ok(p) = self.blocking(|ex| ex.platform().cursor_position()).await {
-                        self.last_cursor = Some(p);
-                    }
+                if real_action.is_mutating()
+                    && let Ok(p) = self.blocking(|ex| ex.platform().cursor_position()).await
+                {
+                    self.last_cursor = Some(p);
                 }
                 self.shared.emit(Event::ActionFinished {
                     index,

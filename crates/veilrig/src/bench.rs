@@ -2,7 +2,7 @@
 //! this machine at the parts of the loop that do not need a model).
 
 use crate::setup::*;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -134,7 +134,9 @@ pub async fn bench(
     }
 
     if !roundtrip {
-        println!("\nAdd --roundtrip to also time one real model request (it sends one screenshot of your screen to the configured provider).");
+        println!(
+            "\nAdd --roundtrip to also time one real model request (it sends one screenshot of your screen to the configured provider)."
+        );
         return Ok(ExitCode::SUCCESS);
     }
     if cfg.provider.kind == ProviderKind::Mock {
@@ -275,6 +277,8 @@ pub async fn speech(
         "\nmedian for the whole clip is {:.2}x real time (below 1.0 is faster than speaking).",
         full / 1000.0 / secs
     );
-    println!("Partials re-transcribe the growing utterance, so a partial costs about the row for its length.");
+    println!(
+        "Partials re-transcribe the growing utterance, so a partial costs about the row for its length."
+    );
     Ok(ExitCode::SUCCESS)
 }

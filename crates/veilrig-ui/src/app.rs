@@ -197,19 +197,18 @@ impl App {
     /// Per-frame housekeeping: new preview frame, minimise/restore around runs.
     fn pump(&mut self, ctx: &egui::Context) {
         let frame = self.engine.shared.lock().unwrap().new_frame.take();
-        if let Some(img) = frame {
-            if let Ok(bytes) = img.bytes() {
-                if let Ok(d) = image::load_from_memory(&bytes) {
-                    let rgba = d.to_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                    match &mut self.preview {
-                        Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
-                        None => {
-                            self.preview =
-                                Some(ctx.load_texture("preview", ci, egui::TextureOptions::LINEAR))
-                        }
-                    }
+        if let Some(img) = frame
+            && let Ok(bytes) = img.bytes()
+            && let Ok(d) = image::load_from_memory(&bytes)
+        {
+            let rgba = d.to_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            let ci = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+            match &mut self.preview {
+                Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
+                None => {
+                    self.preview =
+                        Some(ctx.load_texture("preview", ci, egui::TextureOptions::LINEAR))
                 }
             }
         }

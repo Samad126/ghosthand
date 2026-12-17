@@ -7,7 +7,7 @@
 //! Transports: newline-delimited JSON-RPC over stdio ([`serve_stdio`]) and
 //! Streamable-HTTP-style `POST /mcp` ([`http_router`]).
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 use veilrig_agent::{Agent, Scale, Session, StartOptions};
+use veilrig_core::Error;
 use veilrig_core::action::Action;
 use veilrig_core::config::SpeedProfile;
 use veilrig_core::event::SessionState;
@@ -25,7 +26,6 @@ use veilrig_core::monitors::{self, MonitorChoice, MonitorInfo};
 use veilrig_core::overlay::{Overlay, OverlayItem};
 use veilrig_core::safety::SafetyPolicy;
 use veilrig_core::tools::{action_tools, parse_tool_call};
-use veilrig_core::Error;
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -244,10 +244,10 @@ impl McpServer {
         if !v.resolved {
             v.active = monitors::resolve(self.choice, &mons, platform.cursor_position().ok());
             v.resolved = true;
-        } else if let Some(i) = v.active {
-            if !mons.iter().any(|m| m.index == i) {
-                v.active = monitors::primary(&mons);
-            }
+        } else if let Some(i) = v.active
+            && !mons.iter().any(|m| m.index == i)
+        {
+            v.active = monitors::primary(&mons);
         }
         let rect = match v.active {
             Some(i) => mons
@@ -291,7 +291,7 @@ impl McpServer {
                         return tool_err(format!(
                             "there is no monitor {index}. Monitors: {}",
                             monitors::describe(&mons)
-                        ))
+                        ));
                     }
                     Some(i) => {
                         self.view.lock().unwrap().active = Some(i);
@@ -501,7 +501,7 @@ where
 /// `POST /mcp` JSON-RPC endpoint guarded by a bearer token.
 pub fn http_router(server: Arc<McpServer>, token: String) -> axum::Router {
     use axum::extract::State;
-    use axum::http::{header, HeaderMap, StatusCode};
+    use axum::http::{HeaderMap, StatusCode, header};
     use axum::response::IntoResponse;
     use axum::routing::post;
 

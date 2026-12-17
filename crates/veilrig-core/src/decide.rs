@@ -11,7 +11,7 @@
 
 use crate::audio::parse_command;
 use crate::geometry::Point;
-use crate::grammar::{parse_instant, InstantMemory};
+use crate::grammar::{InstantMemory, parse_instant};
 use crate::model::{ContentBlock, Message, ModelProvider, ModelRequest, ToolSpec};
 use async_trait::async_trait;
 use serde_json::json;
@@ -263,10 +263,10 @@ impl ModelDecider {
             _ => None,
         };
         for (_, name, input) in resp.tool_calls() {
-            if name == "answer" {
-                if let Some(a) = input["addressed"].as_str().and_then(word) {
-                    return Some(a);
-                }
+            if name == "answer"
+                && let Some(a) = input["addressed"].as_str().and_then(word)
+            {
+                return Some(a);
             }
         }
         // A model that ignored the tool and just said "Yes." / "No".

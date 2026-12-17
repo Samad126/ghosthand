@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use veilrig_core::Error;
 use veilrig_core::action::Action;
 use veilrig_core::config::SafetyConfig;
 use veilrig_core::confirm::{ConfirmBroker, PendingConfirm};
@@ -10,7 +11,6 @@ use veilrig_core::executor::{Confirmer, Executor};
 use veilrig_core::mock::MockPlatform;
 use veilrig_core::overlay::NullOverlay;
 use veilrig_core::safety::SafetyPolicy;
-use veilrig_core::Error;
 
 fn type_action(text: &str) -> Action {
     Action::Type { text: text.into() }

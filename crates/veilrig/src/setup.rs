@@ -1,6 +1,6 @@
 //! Wiring: turn config + flags into a platform, overlay, model provider and kill switches.
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use clap::{Args, ValueEnum};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -13,8 +13,8 @@ use veilrig_core::overlay::{NullOverlay, Overlay};
 use veilrig_core::platform::Platform;
 use veilrig_models::MockProvider;
 use veilrig_overlay::X11Overlay;
-use veilrig_platform::watch::{self, KillSwitch, Trigger};
 use veilrig_platform::MockPlatform;
+use veilrig_platform::watch::{self, KillSwitch, Trigger};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 pub enum PlatformChoice {

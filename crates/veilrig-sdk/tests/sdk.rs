@@ -10,8 +10,8 @@ use veilrig_core::config::{Config, SpeedProfile};
 use veilrig_core::event::{Event, SessionState};
 use veilrig_core::mock::{Call, MockPlatform};
 use veilrig_core::overlay::{NullOverlay, OverlayItem};
-use veilrig_models::mock::{ScriptedCall, Turn};
 use veilrig_models::MockProvider;
+use veilrig_models::mock::{ScriptedCall, Turn};
 use veilrig_sdk::{Client, Error};
 use veilrig_server::AppState;
 
@@ -137,9 +137,11 @@ async fn session_flow_with_events_and_wait() {
     while let Some(e) = ev.next().await {
         kinds.push(e.unwrap());
     }
-    assert!(kinds
-        .iter()
-        .any(|e| matches!(e, Event::Finished { summary } if summary == "fin")));
+    assert!(
+        kinds
+            .iter()
+            .any(|e| matches!(e, Event::Finished { summary } if summary == "fin"))
+    );
     let info = c.wait(s.id).await.unwrap();
     assert_eq!(info.state, SessionState::Finished);
     assert_eq!(c.sessions().await.unwrap().len(), 1);

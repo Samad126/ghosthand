@@ -17,9 +17,9 @@ pub mod x11;
 pub use veilrig_core::mock::MockPlatform;
 
 use std::sync::Arc;
+use veilrig_core::Result;
 use veilrig_core::monitors::MonitorInfo;
 use veilrig_core::platform::Platform;
-use veilrig_core::Result;
 
 /// Connect to the native desktop.
 pub fn default_platform() -> Result<Arc<dyn Platform>> {
