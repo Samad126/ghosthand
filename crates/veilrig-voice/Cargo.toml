@@ -13,7 +13,7 @@ local-stt = ["dep:sherpa-onnx"]
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-agent = { path = "../veilrig-agent" }
+veilrig-agent.workspace = true
 async-trait.workspace = true
 base64.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls"] }
@@ -26,7 +26,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-veilrig-models = { path = "../veilrig-models" }
+veilrig-models.workspace = true
 wiremock = "0.6"
 tempfile = "3"
 

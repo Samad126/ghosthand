@@ -18,14 +18,14 @@ local-stt = ["veilrig-voice/local-stt"]
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-agent = { path = "../veilrig-agent" }
-veilrig-models = { path = "../veilrig-models" }
-veilrig-platform = { path = "../veilrig-platform" }
-veilrig-overlay = { path = "../veilrig-overlay" }
-veilrig-voice = { path = "../veilrig-voice" }
-veilrig-server = { path = "../veilrig-server" }
-veilrig-mcp = { path = "../veilrig-mcp" }
-veilrig-sdk = { path = "../veilrig-sdk" }
+veilrig-agent.workspace = true
+veilrig-models.workspace = true
+veilrig-platform.workspace = true
+veilrig-overlay.workspace = true
+veilrig-voice.workspace = true
+veilrig-server.workspace = true
+veilrig-mcp.workspace = true
+veilrig-sdk.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = "0.8"
@@ -43,7 +43,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true
-veilrig-sdk = { path = "../veilrig-sdk" }
+veilrig-sdk.workspace = true
 tempfile = "3"
 wiremock = "0.6"
 

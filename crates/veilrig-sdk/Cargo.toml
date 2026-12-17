@@ -18,9 +18,9 @@ tokio-tungstenite = "0.29"
 uuid.workspace = true
 
 [dev-dependencies]
-veilrig-agent = { path = "../veilrig-agent" }
-veilrig-models = { path = "../veilrig-models" }
-veilrig-server = { path = "../veilrig-server" }
+veilrig-agent.workspace = true
+veilrig-models.workspace = true
+veilrig-server.workspace = true
 
 [lints]
 workspace = true

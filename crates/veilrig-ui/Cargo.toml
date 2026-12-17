@@ -4,6 +4,7 @@ description = "Native desktop UI for Veilrig (egui, pure Rust)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false   # ships as a desktop installer; it embeds files from packaging/
 
 [[bin]]
 name = "veilrig-ui"
@@ -18,12 +19,12 @@ local-stt = ["veilrig-voice/local-stt"]
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-agent = { path = "../veilrig-agent" }
-veilrig-models = { path = "../veilrig-models" }
-veilrig-platform = { path = "../veilrig-platform" }
-veilrig-overlay = { path = "../veilrig-overlay" }
-veilrig-voice = { path = "../veilrig-voice" }
-veilrig-cli = { path = "../veilrig-cli" }
+veilrig-agent.workspace = true
+veilrig-models.workspace = true
+veilrig-platform.workspace = true
+veilrig-overlay.workspace = true
+veilrig-voice.workspace = true
+veilrig-cli.workspace = true
 eframe = "0.38"
 image.workspace = true
 serde_json.workspace = true

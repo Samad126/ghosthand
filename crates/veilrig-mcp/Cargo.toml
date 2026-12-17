@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 veilrig-core.workspace = true
-veilrig-agent = { path = "../veilrig-agent" }
+veilrig-agent.workspace = true
 axum = "0.8"
 serde.workspace = true
 serde_json.workspace = true
@@ -16,7 +16,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-veilrig-models = { path = "../veilrig-models" }
+veilrig-models.workspace = true
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 
