@@ -4,7 +4,7 @@
   folder to the system PATH, so `veilrig` works in any new terminal.
 
   Build (WiX 4+):
-    wix build -arch x64 -d Version=0.2.0 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\cli.wxs -o veilrig.msi
+    wix build -arch x64 -d Version=0.2.1 -d SourceDir=target\release -d IconPath=packaging\icon.ico packaging\windows\cli.wxs -o veilrig.msi
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Veilrig CLI" Manufacturer="Veilrig" Version="$(Version)"
