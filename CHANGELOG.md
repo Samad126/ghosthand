@@ -3,6 +3,7 @@
 All notable changes are listed here. Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
+- Docs: the Windows backend has now been tried on a real Windows desktop; README "How far each system is", the limitations list and the roadmap say so. macOS is still compiled and unit-tested only.
 
 ## [0.2.2] - 2026-12-17
 - **Click without moving your pointer (experimental, off by default).** `agent.background_click = true` (Settings > Agent, or `background_click` when creating a session) hands each click to the window under the target instead of moving the real mouse: synthetic button events on X11, posted mouse messages on Windows, `CGEventPostToPid` on macOS. If the window cannot take it, a normal click is made. X11 is tested against a real server; Windows and macOS compile and have unit tests for their pure parts but are not yet tried on real desktops. Windows declines UWP/XAML windows and macOS needs the same Accessibility permission as before; apps that ignore synthetic clicks will show no change on the next screenshot.

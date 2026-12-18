@@ -65,7 +65,7 @@ Plain archives (`.zip`, `.tar.gz`) and `SHA256SUMS` are attached too.
 | Numbered controls of the focused app, `background` mode | yes (AT-SPI) | not yet | not yet |
 | Workspaces | yes | no | no |
 
-The Windows and macOS backends were written on Linux and checked there only by compiling them (and by unit tests of their pure parts); the CI jobs build and test them on real Windows and macOS runners, but a person has not yet driven them end to end. On macOS the desktop is measured in points (what the pointer uses), so on a Retina display screenshots are at point size, not at physical pixels.
+The Windows backend was written on Linux and then tried by the author on a real Windows desktop; the macOS backend was written the same way but has only been compiled and unit-tested (the CI jobs build and test both on real Windows and macOS runners), and a person has not yet driven it end to end. The Windows column above reflects that manual test, not a full per-feature test matrix. On macOS the desktop is measured in points (what the pointer uses), so on a Retina display screenshots are at point size, not at physical pixels.
 
 ## Quick start
 
@@ -492,7 +492,7 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 ## Honest limitations
 
 * **The built-in speech engine is lightly tested on real audio.** The installers include it; a source build needs `--features local-stt`. Either way it needs a downloaded model (see above), adds about 40 MB to the binary, and was measured on one English clip on one machine. Azerbaijani goes through Whisper, which was **not tested on real Azerbaijani speech**. It decodes one thing at a time: while it transcribes a final request, partial transcripts are skipped rather than queued, and speech longer than 30 s is cut at 30 s. Only English (Moonshine) and Whisper-family models are offered; there is no streaming recogniser, so partials re-transcribe the utterance so far.
-* **Windows and macOS are new and have not been exercised on real machines by the author** (see "How far each system is"). On Linux only X11 / XWayland is supported; pure-Wayland sessions are not (`doctor` says so).
+* **Windows has been tried on a real desktop by the author, but not exhaustively; macOS has not been exercised on a real machine** (see "How far each system is"). Experimental options such as `agent.background_click` are covered only as far as that test went. On Linux only X11 / XWayland is supported; pure-Wayland sessions are not (`doctor` says so).
 * **The screen sampler is not video either.** It is one frame a second at most, only while you speak, and it makes little difference to speed (see above).
 * **Not literal video streaming.** Skydive feeds a continuous video stream to a natively multimodal model. Veilrig sends a fresh screenshot after each batch of actions (skipping unchanged screens) and executes tool calls as they stream in. It is fast, but it is turn-based, not frame-by-frame.
 * **No echo cancellation.** Barge-in raises a threshold and the echo filter compares words, which helps but is not acoustic echo cancellation: on laptop speakers Veilrig can still interrupt itself or miss you. Use headphones for hands-free barge-in, or keep `voice.barge_in = "off"`. Sentences are spoken in order as they complete; synthesising the next one while the current one plays is not done.
