@@ -3,7 +3,7 @@
 Rough plan, not a promise. Open an issue to discuss or to pick something up.
 
 ## Now
-- Drive the Windows and macOS backends end to end (today they are compiled and unit-tested only).
+- Drive the macOS backend end to end (today it is compiled and unit-tested only), and widen the Windows testing beyond the first manual pass.
 - Numbered controls of the focused app (accessibility tree) on Windows and macOS.
 - Make the macOS overlay stable and turn it on by default.
 
