@@ -502,6 +502,18 @@ Adding a platform means implementing the `Platform` trait; everything above it (
 * **Accessibility controls depend on the app.** GTK and Qt apps expose them by default; Electron and Chromium-based apps (including most editors and browsers) often do not unless accessibility is switched on for them, and some apps expose names but no actions. The list is capped (120 controls, under a second) so a huge web page cannot slow the agent down. Without a list, Veilrig falls back to screenshots and pixel clicks.
 * Provider integrations are tested against faithful mocked HTTP servers (request shapes, streaming, tool calls, retries), **not against live APIs** in this repository's CI. Please report any provider-specific quirks.
 
+## Troubleshooting
+
+Start with `veilrig doctor` — it reports which of the checks below is failing on your machine, and the desktop app surfaces the same information.
+
+- **macOS permissions missing.** Veilrig needs **Screen & System Audio Recording** (to see the screen), **Accessibility** (to click and type) and, for voice, **Microphone**, all under **System Settings > Privacy & Security**. Veilrig tells you which one is missing; because the installers are not signed with a Developer ID, macOS may ask again after an update, so re-grant them if it stops seeing or controlling the screen. On first run, open the app with right-click > **Open**.
+- **Windows SmartScreen / administrator windows.** The installers are not signed yet, so SmartScreen may say "unknown publisher" — choose **More info > Run anyway**. Windows also will not let Veilrig control a program window that runs as administrator unless Veilrig itself runs as administrator too.
+- **Linux: Wayland session.** Veilrig controls an X11/XWayland desktop; a pure Wayland session is not supported. If clicks and screenshots do nothing, log into an X11 session instead — `veilrig doctor` says which session type it detected.
+- **Voice unavailable / no speech-to-text key.** Speech-to-text is separate from your model: set `OPENAI_API_KEY` (or use Gemini via `GEMINI_API_KEY` / `voice.stt = "gemini"`), point `voice.base_url` at a Whisper-compatible server, or run a local Whisper server and let Veilrig find it. With none of these, voice is unavailable but typed tasks keep working.
+- **Linux: no microphone / no spoken replies.** Voice capture shells out to `arecord` (ALSA) or `parecord` (PulseAudio/PipeWire), and spoken replies use `spd-say` or `espeak`. If `veilrig doctor` reports them missing, install your distro's ALSA/PulseAudio utilities and `speech-dispatcher` or `espeak` — typed tasks work without them.
+- **Where keys live.** Keys can come from the environment or from `secrets.toml` next to `config.toml` in Veilrig's config directory (`~/.config/veilrig/` on Linux, `%APPDATA%\veilrig\` on Windows, `~/Library/Application Support/veilrig/` on macOS) — never commit that file.
+- **Model API key missing or rejected.** Set the key for your provider (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or the variable named by `api_key_env` for an OpenAI-compatible endpoint) in the environment Veilrig runs in, and check the key is still valid with the provider.
+
 ## Development
 
 ```bash
